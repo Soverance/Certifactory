@@ -26,7 +26,9 @@ public static class TargetAlgorithmExtensions
     };
 }
 
-/// <summary>One asset's remediation verdict. CommandHint is set only for ReissuePqc.</summary>
+/// <summary>One asset's remediation verdict. For ReissuePqc, exactly one of CommandHint
+/// (a copy-pasteable Certifactory command) or Note (plain-language guidance, used when
+/// no Certifactory command can do the reissue — e.g. intermediate CAs) is set.</summary>
 public record RemediationItem(
     string BomRef,
     string Name,
@@ -34,7 +36,8 @@ public record RemediationItem(
     char Grade,
     RemediationAction Action,
     TargetAlgorithm Target,
-    string? CommandHint);
+    string? CommandHint,
+    string? Note = null);
 
 /// <summary>The full playbook: every asset plus the controllable worst-first shortlist.</summary>
 public record RemediationPlan(

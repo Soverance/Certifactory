@@ -144,9 +144,9 @@ Walks the given files/directories (and, with `--system-stores`, OS certificate s
 | `--output` | (Optional) Write the CBOM JSON to this file instead of standard output. |
 | `--pfx-password-file` | (Optional) Path to a file holding the password for encrypted PFX/P12 keystores. Without it, encrypted keystores are skipped with a warning (never a prompt). |
 | `--system-stores` | (Optional) Also scan OS certificate stores — the Windows certificate stores (CurrentUser + LocalMachine: Personal, Trusted Root, Intermediate, Trusted People) or, on non-Windows systems, the well-known PEM directories. |
-| `--summary` | (Optional) Print a post-quantum readiness summary table to stderr (stdout stays pure CBOM JSON). |
+| `--summary` | (Optional) Print a post-quantum readiness summary table to stderr (stdout stays pure CBOM JSON), including how many certificates depend on each [algorithm family](#algorithm-families). |
 
-The emitted CBOM validates against the CycloneDX 1.6 schema and is consumable by any CycloneDX 1.6-aware tool.
+The emitted CBOM validates against the CycloneDX 1.6 schema and is consumable by any CycloneDX 1.6-aware tool. Every algorithm in it is tagged with the hardness assumption it rests on — see [Algorithm families](#algorithm-families).
 
 [Full documentation](docs/scan.md)
 
@@ -166,7 +166,7 @@ Probes TLS endpoints over the network to inventory negotiated protocol parameter
 | `targets...` | (Optional) TLS endpoints as `host:port` pairs (e.g., `example.com:443`, `api.example.com:8443`). Zero or more may be provided; if none (and no `--targets-file`), the command emits an empty CBOM rather than erroring. |
 | `--targets-file` | (Optional) Path to a file with one `host:port` target per line. Empty lines and lines starting with `#` (comments) are ignored. |
 | `--output` | (Optional) Write the CBOM JSON to this file instead of standard output. |
-| `--summary` | (Optional) Print a post-quantum readiness summary table to stderr (stdout stays pure CBOM JSON). |
+| `--summary` | (Optional) Print a post-quantum readiness summary table to stderr (stdout stays pure CBOM JSON), including how many certificates and endpoints depend on each [algorithm family](#algorithm-families). |
 | `--timeout` | (Optional) Per-target handshake timeout in seconds (default 10). |
 | `--concurrency` | (Optional) Maximum concurrent handshakes (default 8). |
 
@@ -239,6 +239,32 @@ Generates a 4096-bit RSA GPG keypair for GitHub commit signing. If `gpg` is foun
 [Full documentation](docs/gpg.md)
 
 </details>
+
+# Algorithm families
+
+`scan` and `tls-scan` tag every algorithm in the CBOM with the mathematical problem its security rests on, as the property `certifactory:algorithm:family`:
+
+| Family | Algorithms |
+|---|---|
+| `integer-factorization` | RSA |
+| `elliptic-curve-discrete-log` | ECDSA, EC keys, X25519 / P-curve key exchange |
+| `finite-field-discrete-log` | FFDHE key exchange |
+| `module-lattice` | ML-DSA, ML-KEM |
+| `hash-based` | SLH-DSA |
+| `unknown` | Unrecognized OIDs / groups |
+
+This is for **crypto-agility**: when cryptanalysis of one family advances, the CBOM answers "where do I depend on that?" in one query. Post-quantum schemes are not all alike. ML-DSA and ML-KEM both rest on module lattices, so a hybrid that pairs classical crypto with one lattice scheme protects against a quantum attacker only through that one assumption. The tag is **informational only**: it does not change the readiness buckets or the `risk` score.
+
+A hybrid key-exchange group such as `X25519MLKEM768` rests on two assumptions, so it carries the property once per family (CycloneDX permits duplicate property names). `--summary` rolls the tags up. A hybrid asset counts once in each of its families. A TLS endpoint counts toward its key-exchange group's families and those of the leaf certificate it served. For example, `tls-scan` of two endpoints that both serve RSA certificates, one negotiating `X25519MLKEM768` and the other plain `x25519`, shows:
+
+```
+Algorithm families (certificates / endpoints)
+  integer-factorization          2 / 2
+  elliptic-curve-discrete-log    0 / 2
+  module-lattice                 0 / 1
+```
+
+[docs/scan.md](docs/scan.md#algorithm-families) has a `jq` query that lists every certificate depending on a given family. Families reserved for future classifier support: `ntru-lattice` (Falcon / FN-DSA), `unstructured-lattice` (FrodoKEM), `code-based` (HQC, Classic McEliece).
 
 # Post-quantum risk scoring
 
@@ -337,5 +363,9 @@ For every controllable asset, the recommended target algorithm follows a fixed p
 | 2 | Role is `intermediate-ca` | `ml-dsa-65` |
 | 3 | Non-CA, validity span ≥ **10 years**, and usage is `signature` | `slh-dsa-256s` |
 | 4 | Everything else (leaf / TLS endpoint, or shorter-lived / key-establishment) | `hybrid` |
+
+Root CAs get ML-DSA-87, the highest NIST category, because they live longest (typically 20+ years) and losing one compromises everything under it. The extra ~1.3 KB per signature is cheap insurance against future cryptanalysis of module lattices. Intermediates are shorter-lived and rotated more often, so they stay on ML-DSA-65.
+
+**Intermediate CAs get a note, not a command.** `certifactory ca` only creates self-signed roots, so running it for an intermediate would mint a new root instead of re-issuing the intermediate. `remediate` instead prints *"Re-issue from its issuing CA with an ml-dsa-65 key (Certifactory cannot issue intermediate CAs yet)"* in place of a command hint. The intermediate still counts as controllable.
 
 Full command reference (flags, exit codes, examples): [docs/remediate.md](docs/remediate.md).

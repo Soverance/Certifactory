@@ -58,7 +58,13 @@ public static class RemediationPlanner
         string usage = UsageFor(comp, graph);
         double span = ValiditySpanYears(comp);
         var target = AlgorithmPolicy.Recommend(role, usage, span);
-        string hint = BuildHint(AlgorithmPolicy.CommandName(role), ExtractCommonName(asset.Name), target);
+        var command = AlgorithmPolicy.CommandName(role);
+        if (command is null)
+            return Item(asset, RemediationAction.ReissuePqc, target, hint: null,
+                note: $"Re-issue from its issuing CA with an {target.ToAlgorithmId()} key " +
+                      "(Certifactory cannot issue intermediate CAs yet).");
+
+        string hint = BuildHint(command, ExtractCommonName(asset.Name), target);
         return Item(asset, RemediationAction.ReissuePqc, target, hint);
     }
 
@@ -101,8 +107,9 @@ public static class RemediationPlanner
         };
     }
 
-    private static RemediationItem Item(AssetRisk a, RemediationAction action, TargetAlgorithm t, string? hint)
-        => new(a.BomRef, a.Name, a.Score, a.Grade, action, t, hint);
+    private static RemediationItem Item(AssetRisk a, RemediationAction action, TargetAlgorithm t, string? hint,
+        string? note = null)
+        => new(a.BomRef, a.Name, a.Score, a.Grade, action, t, hint, note);
 
     private static string? Prop(Component? c, string name)
         => c?.Properties?.FirstOrDefault(p => p.Name == name)?.Value;

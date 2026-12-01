@@ -25,9 +25,9 @@ public class AlgorithmPolicyTests
 
     [Theory]
     [InlineData("root-ca", "ca")]
-    [InlineData("intermediate-ca", "ca")]
+    [InlineData("intermediate-ca", null)]   // `ca` only makes self-signed roots; no command issues intermediates
     [InlineData("leaf", "server")]
     [InlineData("tls-endpoint", "server")]
-    public void CommandName_ByRole(string role, string expected)
+    public void CommandName_ByRole(string role, string? expected)
         => Assert.Equal(expected, AlgorithmPolicy.CommandName(role));
 }

@@ -33,7 +33,15 @@ public static class AlgorithmPolicy
         return TargetAlgorithm.Hybrid;
     }
 
-    /// <summary>Certifactory subcommand that reissues this role.</summary>
-    public static string CommandName(string role) =>
-        role is "root-ca" or "intermediate-ca" ? "ca" : "server";
+    /// <summary>
+    /// Certifactory subcommand that reissues this role, or null when none can:
+    /// `ca` only creates self-signed roots, so an intermediate CA must be
+    /// re-issued by its own issuing CA outside Certifactory.
+    /// </summary>
+    public static string? CommandName(string role) => role switch
+    {
+        "root-ca" => "ca",
+        "intermediate-ca" => null,
+        _ => "server",
+    };
 }

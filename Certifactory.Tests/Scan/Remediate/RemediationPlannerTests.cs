@@ -42,10 +42,26 @@ public class RemediationPlannerTests
     {
         var intermediate = Rsa("CN=MyIssuing", ca: true, hasKey: true, validYears: 5, ku: CaSign(), thumb: "ica1")
             with { IssuerName = "CN=MyRoot" };
-        var item = Plan(intermediate).All.Single();
+        var plan = Plan(intermediate);
+        var item = plan.All.Single();
         Assert.Equal(RemediationAction.ReissuePqc, item.Action);
         Assert.Equal(TargetAlgorithm.MlDsa65, item.Target);
-        Assert.Contains("--algorithm ml-dsa-65", item.CommandHint);
+        Assert.Equal(1, plan.ControllableCount);   // you hold the key → still yours to fix
+
+        // `certifactory ca` would mint a new self-signed ROOT, not a re-issued intermediate,
+        // so no command hint is offered — a note says how to re-issue instead.
+        Assert.Null(item.CommandHint);
+        Assert.NotNull(item.Note);
+        Assert.Contains("issuing CA", item.Note);
+        Assert.Contains("ml-dsa-65", item.Note);
+    }
+
+    [Fact]
+    public void CommandHintItems_HaveNoNote()
+    {
+        var item = Plan(Rsa("CN=MyCA", ca: true, hasKey: true, validYears: 30, ku: CaSign(), thumb: "ca1")).All.Single();
+        Assert.NotNull(item.CommandHint);
+        Assert.Null(item.Note);
     }
 
     [Fact]
