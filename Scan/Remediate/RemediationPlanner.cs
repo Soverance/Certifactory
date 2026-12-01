@@ -58,13 +58,7 @@ public static class RemediationPlanner
         string usage = UsageFor(comp, graph);
         double span = ValiditySpanYears(comp);
         var target = AlgorithmPolicy.Recommend(role, usage, span);
-        var command = AlgorithmPolicy.CommandName(role);
-        if (command is null)
-            return Item(asset, RemediationAction.ReissuePqc, target, hint: null,
-                note: $"Re-issue from its issuing CA with an {target.ToAlgorithmId()} key " +
-                      "(Certifactory cannot issue intermediate CAs yet).");
-
-        string hint = BuildHint(command, ExtractCommonName(asset.Name), target);
+        string hint = BuildHint(AlgorithmPolicy.CommandName(role), ExtractCommonName(asset.Name), target);
         return Item(asset, RemediationAction.ReissuePqc, target, hint);
     }
 
@@ -103,13 +97,13 @@ public static class RemediationPlanner
         return commandName switch
         {
             "ca" => $"certifactory ca \"{cn}\" <password> ./out --algorithm {algo}",
-            _    => $"certifactory server \"{cn}\" <password> <server-ip> <root-ca.pfx> <root-ca-pw> ./out --algorithm {algo}",
+            "intermediate" => $"certifactory intermediate \"{cn}\" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm {algo}",
+            _    => $"certifactory server \"{cn}\" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm {algo}",
         };
     }
 
-    private static RemediationItem Item(AssetRisk a, RemediationAction action, TargetAlgorithm t, string? hint,
-        string? note = null)
-        => new(a.BomRef, a.Name, a.Score, a.Grade, action, t, hint, note);
+    private static RemediationItem Item(AssetRisk a, RemediationAction action, TargetAlgorithm t, string? hint)
+        => new(a.BomRef, a.Name, a.Score, a.Grade, action, t, hint);
 
     private static string? Prop(Component? c, string name)
         => c?.Properties?.FirstOrDefault(p => p.Name == name)?.Value;

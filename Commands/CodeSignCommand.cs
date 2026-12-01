@@ -14,8 +14,8 @@ public static class CodeSignCommand
     {
         var nameArg = new Argument<string>("certificateName") { Description = "CN for the code-signing certificate." };
         var passArg = new Argument<string>("certificatePassword") { Description = "Password to secure the PFX." };
-        var caArg = new Argument<string>("rootCA") { Description = "Absolute path to the root CA PFX." };
-        var caPassArg = new Argument<string>("rootCAPassword") { Description = "Password for the root CA PFX." };
+        var caArg = new Argument<string>("rootCA") { Description = "Absolute path to the issuing CA PFX (a root, or an intermediate from `intermediate`)." };
+        var caPassArg = new Argument<string>("rootCAPassword") { Description = "Password for the issuing CA PFX." };
         var dirArg = new Argument<string>("exportDirectory") { Description = "Directory where the PFX will be written." };
 
         var algoOpt = new Option<string>("--algorithm")
@@ -32,7 +32,7 @@ public static class CodeSignCommand
             Description = "Publisher organization (O=). When omitted, the subject uses the default Soverance Studios org block.",
         };
 
-        var cmd = new Command("codesign", "Generate a code-signing certificate signed by a root CA.");
+        var cmd = new Command("codesign", "Generate a code-signing certificate signed by a root or intermediate CA.");
         cmd.Add(nameArg);
         cmd.Add(passArg);
         cmd.Add(caArg);

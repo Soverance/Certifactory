@@ -271,42 +271,32 @@ public static class SignerFactory
     {
         ArgumentNullException.ThrowIfNull(cert);
 
-        bool isHybrid = cert.Extensions.Any(
+        // The signer must match the cert's OWN key(s). The cert's signature algorithm
+        // (and altSignatureAlgorithm) belong to whoever signed it — the issuer — so they
+        // only coincide with the subject key for self-signed roots. An ML-DSA-65
+        // intermediate signed by an ML-DSA-87 root must reload as an ML-DSA-65 signer.
+        var bcCert = DotNetUtilities.FromX509Certificate(cert);
+        var primary = CreateByOid(bcCert.SubjectPublicKeyInfo.Algorithm.Algorithm.Id);
+
+        var altSpkiExt = cert.Extensions.FirstOrDefault(
             e => e.Oid?.Value == HybridExtensions.SubjectAltPublicKeyInfoOid.Id);
-
-        if (isHybrid)
+        if (altSpkiExt is not null)
         {
-            var primary = CreateByOid(cert.SignatureAlgorithm.Value!);
-
-            var altAlgExt = cert.Extensions.First(
-                e => e.Oid?.Value == HybridExtensions.AltSignatureAlgorithmOid.Id);
-            var altAlgOid = ReadAlgorithmIdentifierOid(altAlgExt.RawData);
-            var alt = CreateByOid(altAlgOid);
-
-            return new HybridSigner(primary, alt);
+            // .NET's RawData is the extension's inner value (the SPKI SEQUENCE), unwrapped.
+            var altSpki = SubjectPublicKeyInfo.GetInstance(Asn1Object.FromByteArray(altSpkiExt.RawData));
+            return new HybridSigner(primary, CreateByOid(altSpki.Algorithm.Algorithm.Id));
         }
 
-        return CreateByOid(cert.SignatureAlgorithm.Value!);
+        return primary;
     }
 
     private static IPqSigner CreateByOid(string oid) => oid switch
     {
+        "1.2.840.113549.1.1.1"  => new RsaSigner(),         // rsaEncryption (subject key)
         "1.2.840.113549.1.1.11" => new RsaSigner(),         // sha256WithRSAEncryption
         "2.16.840.1.101.3.4.3.18" => new MlDsaSigner(KnownAlgorithms.MlDsa65), // id-ml-dsa-65
         "2.16.840.1.101.3.4.3.19" => new MlDsaSigner(KnownAlgorithms.MlDsa87), // id-ml-dsa-87
         "2.16.840.1.101.3.4.3.24" => new SlhDsaSigner(),    // id-slh-dsa-sha2-256s (NOT .20 — that's 128s)
         _ => throw new NotSupportedException($"Unknown algorithm OID: '{oid}'.")
     };
-
-    private static string ReadAlgorithmIdentifierOid(byte[] extensionRawValue)
-    {
-        // .NET's X509Extension.RawData returns the inner content (the
-        // AlgorithmIdentifier SEQUENCE) directly, no OCTET STRING wrap.
-        // Contrast with BC's bcCert.GetExtensionValue(oid), which returns
-        // the wrapping Asn1OctetString and requires .GetOctets() to unwrap
-        // (see HybridVerifier.VerifyAltSignature for the BC-side parsing).
-        var asn1 = Asn1Object.FromByteArray(extensionRawValue);
-        var algId = AlgorithmIdentifier.GetInstance(asn1);
-        return algId.Algorithm.Id;
-    }
 }

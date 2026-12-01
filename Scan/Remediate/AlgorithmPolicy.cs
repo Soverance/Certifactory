@@ -34,14 +34,13 @@ public static class AlgorithmPolicy
     }
 
     /// <summary>
-    /// Certifactory subcommand that reissues this role, or null when none can:
-    /// `ca` only creates self-signed roots, so an intermediate CA must be
-    /// re-issued by its own issuing CA outside Certifactory.
+    /// Certifactory subcommand that reissues this role. Intermediates use
+    /// `intermediate` (signed by an existing root) — `ca` would mint a new root.
     /// </summary>
-    public static string? CommandName(string role) => role switch
+    public static string CommandName(string role) => role switch
     {
         "root-ca" => "ca",
-        "intermediate-ca" => null,
+        "intermediate-ca" => "intermediate",
         _ => "server",
     };
 }

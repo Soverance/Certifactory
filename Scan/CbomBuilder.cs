@@ -21,7 +21,6 @@ public static class CbomBuilder
         var components = new List<Component>();
         var dependencies = new List<Dependency>();
         var algComponents = new Dictionary<string, Component>(); // oid -> component (dedup)
-        var seenCertThumbprints = new HashSet<string>();
 
         Component AlgorithmComponent(string oid)
         {
@@ -54,11 +53,8 @@ public static class CbomBuilder
             return comp;
         }
 
-        foreach (var c in certs)
+        foreach (var c in MergeDuplicates(certs))
         {
-            if (!seenCertThumbprints.Add(c.Sha256Thumbprint))
-                continue;
-
             var certRef = "cert:" + c.Sha256Thumbprint;
             var keyRef = "key:" + c.Sha256Thumbprint;
 
@@ -153,6 +149,37 @@ public static class CbomBuilder
             Components = components,
             Dependencies = dependencies
         };
+    }
+
+    /// <summary>
+    /// Collapses copies of the same certificate (same SHA-256 thumbprint, so identical
+    /// DER) found at several locations — e.g. a public <c>.crt</c> beside the keyed
+    /// <c>.pfx</c>. Every cert-derived field is identical across copies; only custody
+    /// differs, so it merges to the strongest evidence: owned-key if ANY copy carried
+    /// the private key, else public-only if any copy was inspected, else undetermined.
+    /// First-seen order is preserved.
+    /// </summary>
+    private static IEnumerable<DiscoveredCertificate> MergeDuplicates(IEnumerable<DiscoveredCertificate> certs)
+    {
+        var merged = new Dictionary<string, DiscoveredCertificate>();
+        var order = new List<string>();
+        foreach (var c in certs)
+        {
+            if (!merged.TryGetValue(c.Sha256Thumbprint, out var existing))
+            {
+                merged[c.Sha256Thumbprint] = c;
+                order.Add(c.Sha256Thumbprint);
+                continue;
+            }
+            bool? custody = (existing.HasPrivateKey, c.HasPrivateKey) switch
+            {
+                (true, _) or (_, true) => true,
+                (false, _) or (_, false) => false,
+                _ => null
+            };
+            merged[c.Sha256Thumbprint] = existing with { HasPrivateKey = custody };
+        }
+        return order.Select(t => merged[t]);
     }
 
     private static string Iso(DateTime dt) =>

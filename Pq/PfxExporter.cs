@@ -23,6 +23,9 @@ public static class PfxExporter
     /// avoids round-tripping through .NET's X509Certificate2.Export, which
     /// can't re-serialize ML-DSA / SLH-DSA private keys.
     ///
+    /// Pass <paramref name="issuerChain"/> to bundle issuer certs (never a self-signed
+    /// root) after the cert in the key entry's chain.
+    ///
     /// For hybrid certs, pass <paramref name="altPrivateKey"/> to also store
     /// the alt private key under a "<friendlyName>-alt" alias. Without this,
     /// a reloaded hybrid CA cannot issue more hybrid leaves (the alt key would
@@ -39,19 +42,26 @@ public static class PfxExporter
         AsymmetricKeyParameter privateKey,
         string friendlyName,
         string password,
-        AsymmetricKeyParameter? altPrivateKey = null)
+        AsymmetricKeyParameter? altPrivateKey = null,
+        IReadOnlyList<Org.BouncyCastle.X509.X509Certificate>? issuerChain = null)
     {
         var store = new Pkcs12StoreBuilder().Build();
         var certEntry = new X509CertificateEntry(bcCert);
         store.SetCertificateEntry(friendlyName, certEntry);
-        store.SetKeyEntry(friendlyName, new AsymmetricKeyEntry(privateKey),
-            new[] { certEntry });
+
+        // The key entry's chain is the cert followed by any issuer certs to bundle
+        // (e.g. the intermediate for a leaf), so a server can present the full chain.
+        var chain = new[] { certEntry }
+            .Concat((issuerChain ?? Array.Empty<Org.BouncyCastle.X509.X509Certificate>())
+                .Select(c => new X509CertificateEntry(c)))
+            .ToArray();
+        store.SetKeyEntry(friendlyName, new AsymmetricKeyEntry(privateKey), chain);
 
         if (altPrivateKey is not null)
         {
             store.SetKeyEntry(friendlyName + "-alt",
                 new AsymmetricKeyEntry(altPrivateKey),
-                new[] { certEntry });
+                chain);
         }
 
         using var ms = new MemoryStream();

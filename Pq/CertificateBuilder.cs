@@ -14,7 +14,7 @@ using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
 using Org.BouncyCastle.X509.Extension;
 
-public enum CertificatePurpose { RootCa, Server, Smime, CodeSigning }
+public enum CertificatePurpose { RootCa, Server, Smime, CodeSigning, IntermediateCa }
 
 public sealed record CertificateSpec(
     CertificatePurpose Purpose,
@@ -95,11 +95,42 @@ public static class CertificateBuilder
         }
 
         byte[] pfxBytes = PfxExporter.ToPfxBytes(
-            bcCert, primaryKey, spec.CommonName, spec.Password, altKey);
+            bcCert, primaryKey, spec.CommonName, spec.Password, altKey, BundledChain(spec));
         var cert = new X509Certificate2(pfxBytes, spec.Password,
             X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
         return (cert, pfxBytes);
     }
+
+    /// <summary>
+    /// Issuer certificates to bundle into the new PFX so a server can present the full
+    /// chain: the issuing CA when it is an intermediate. Self-signed roots are never
+    /// bundled — importing one is a trust decision the relying party makes on its own.
+    /// </summary>
+    private static IReadOnlyList<Org.BouncyCastle.X509.X509Certificate> BundledChain(CertificateSpec spec)
+    {
+        if (spec.Issuer is null) return Array.Empty<Org.BouncyCastle.X509.X509Certificate>();
+        var issuer = DotNetUtilities.FromX509Certificate(spec.Issuer.Certificate);
+        return issuer.SubjectDN.Equivalent(issuer.IssuerDN)
+            ? Array.Empty<Org.BouncyCastle.X509.X509Certificate>()
+            : new[] { issuer };
+    }
+
+    /// <summary>
+    /// Expiry for a new cert: the purpose's validity period, but never past the issuer's
+    /// own expiry (a cert that outlives its issuer fails validation once the issuer lapses).
+    /// </summary>
+    private static DateTime NotAfter(CertificateSpec spec)
+    {
+        var desired = DateTime.UtcNow.AddDays(GetValidityDays(spec.Purpose));
+        if (spec.Issuer is null) return desired;
+        var issuerNotAfter = spec.Issuer.Certificate.NotAfter.ToUniversalTime();
+        return desired < issuerNotAfter ? desired : issuerNotAfter;
+    }
+
+    private static AuthorityKeyIdentifier IssuerAki(IssuerInfo issuer) =>
+        X509ExtensionUtilities.CreateAuthorityKeyIdentifier(
+            SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(
+                DotNetUtilities.FromX509Certificate(issuer.Certificate).GetPublicKey()));
 
     private static Org.BouncyCastle.X509.X509Certificate BuildSinglePass(CertificateSpec spec)
     {
@@ -113,7 +144,7 @@ public static class CertificateBuilder
         gen.SetSubjectDN(subject);
         gen.SetIssuerDN(issuer);
         gen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
-        gen.SetNotAfter(DateTime.UtcNow.AddDays(GetValidityDays(spec.Purpose)));
+        gen.SetNotAfter(NotAfter(spec));
         gen.SetPublicKey(spec.Signer.KeyPair.Public);
 
         foreach (var (oid, critical, value) in CollectExtensions(spec))
@@ -139,7 +170,7 @@ public static class CertificateBuilder
 
         // Determine the issuer's hybrid signer:
         //  - self-signed root CA: subject IS the issuer
-        //  - leaf cert: must be issued by a hybrid CA (so we have an alt signer too)
+        //  - leaf or intermediate: must be issued by a hybrid CA (so we have an alt signer too)
         HybridSigner issuerHybridSigner;
         if (spec.Issuer is null)
         {
@@ -152,8 +183,8 @@ public static class CertificateBuilder
         else
         {
             throw new InvalidOperationException(
-                "Hybrid leaf certificates require a hybrid issuer CA. " +
-                "Issue this leaf from a CA that was generated with --algorithm hybrid.");
+                "Hybrid certificates require a hybrid issuer CA. " +
+                "Issue this certificate from a CA that was generated with --algorithm hybrid.");
         }
 
         var exts = CollectExtensions(spec);
@@ -167,7 +198,7 @@ public static class CertificateBuilder
             issuer: issuer,
             serial: serial,
             notBefore: DateTime.UtcNow.AddDays(-1),
-            notAfter: DateTime.UtcNow.AddDays(GetValidityDays(spec.Purpose)),
+            notAfter: NotAfter(spec),
             normalExtensions: exts);
     }
 
@@ -197,6 +228,27 @@ public static class CertificateBuilder
                     new KeyUsage(KeyUsage.KeyCertSign | KeyUsage.CrlSign)));
                 list.Add((X509Extensions.SubjectKeyIdentifier, false,
                     X509ExtensionUtilities.CreateSubjectKeyIdentifier(subjectSpki)));
+                list.Add((X509Extensions.ExtendedKeyUsage, false,
+                    new ExtendedKeyUsage(new DerObjectIdentifier[]
+                    {
+                        KeyPurposeID.id_kp_serverAuth,
+                        KeyPurposeID.id_kp_clientAuth,
+                        KeyPurposeID.id_kp_codeSigning,
+                        KeyPurposeID.id_kp_emailProtection,
+                        new DerObjectIdentifier("1.3.6.1.4.1.311.10.3.12")
+                    })));
+                break;
+
+            case CertificatePurpose.IntermediateCa:
+                // pathLenConstraint 0: may issue end-entity certs only (two-tier hierarchy).
+                list.Add((X509Extensions.BasicConstraints, true,
+                    new BasicConstraints(0)));
+                list.Add((X509Extensions.KeyUsage, true,
+                    new KeyUsage(KeyUsage.KeyCertSign | KeyUsage.CrlSign)));
+                list.Add((X509Extensions.SubjectKeyIdentifier, false,
+                    X509ExtensionUtilities.CreateSubjectKeyIdentifier(subjectSpki)));
+                list.Add((X509Extensions.AuthorityKeyIdentifier, false, IssuerAki(spec.Issuer!)));
+                // Same EKU set as the root, so the intermediate constrains its leaves exactly as the root does.
                 list.Add((X509Extensions.ExtendedKeyUsage, false,
                     new ExtendedKeyUsage(new DerObjectIdentifier[]
                     {
@@ -303,6 +355,7 @@ public static class CertificateBuilder
     private static X509Name BuildSubject(CertificateSpec spec) => spec.Purpose switch
     {
         CertificatePurpose.RootCa => new X509Name($"CN={spec.CommonName}"),
+        CertificatePurpose.IntermediateCa => new X509Name($"CN={spec.CommonName}"),
         CertificatePurpose.Server => new X509Name($"CN={spec.CommonName}"),
         CertificatePurpose.Smime  => new X509Name(
             $"CN={spec.CommonName},C=US,ST=Georgia,L=Atlanta,O=Soverance Studios,OU=Information"),
@@ -325,6 +378,7 @@ public static class CertificateBuilder
     private static int GetValidityDays(CertificatePurpose purpose) => purpose switch
     {
         CertificatePurpose.RootCa => 7300,  // 20 years
+        CertificatePurpose.IntermediateCa => 3650,  // 10 years (clamped to the root's expiry)
         CertificatePurpose.Server => 396,   // iOS limit
         CertificatePurpose.Smime  => 3650,  // 10 years
         CertificatePurpose.CodeSigning => 1095, // 3 years
@@ -337,6 +391,23 @@ public static class CertificateBuilder
         {
             throw new ArgumentException(
                 "S/MIME certificates require an email address.", nameof(spec));
+        }
+
+        if (spec.Purpose == CertificatePurpose.IntermediateCa)
+        {
+            if (spec.Issuer is null)
+                throw new ArgumentException(
+                    "Intermediate CA certificates require an issuing CA.", nameof(spec));
+
+            var constraints = spec.Issuer.Certificate.Extensions
+                .OfType<X509BasicConstraintsExtension>().SingleOrDefault();
+            if (constraints is null || !constraints.CertificateAuthority)
+                throw new ArgumentException(
+                    $"Issuer '{spec.Issuer.Certificate.Subject}' is not a CA certificate.", nameof(spec));
+            if (constraints.HasPathLengthConstraint && constraints.PathLengthConstraint == 0)
+                throw new ArgumentException(
+                    $"Issuer '{spec.Issuer.Certificate.Subject}' has path length 0 and cannot issue another CA. " +
+                    "Certifactory supports two-tier hierarchies: issue intermediates from a root CA.", nameof(spec));
         }
     }
 }

@@ -58,44 +58,4 @@ public class RemediationRendererTests
         Assert.Contains("# Post-Quantum Remediation Plan", m);
         Assert.Contains("ml-dsa-65", m);
     }
-
-    private const string IntermediateNote =
-        "Re-issue from its issuing CA with an ml-dsa-65 key (Certifactory cannot issue intermediate CAs yet).";
-
-    private static RemediationPlan IntermediateOnly()
-    {
-        var item = new RemediationItem(
-            "cert:3", "CN=MyIssuing", 70.0, 'D', RemediationAction.ReissuePqc, TargetAlgorithm.MlDsa65,
-            CommandHint: null, Note: IntermediateNote);
-        return new RemediationPlan(
-            TotalAssets: 1, ControllableCount: 1, VendorDependentCount: 0,
-            ManualReviewCount: 0, AlreadySafeCount: 0,
-            Controllable: new[] { item }, All: new[] { item },
-            Options: new RiskOptions(), Timestamp: "2026-12-01T00:00:00Z", CustodyPresent: true);
-    }
-
-    [Fact]
-    public void Table_PrintsNoteInPlaceOfMissingCommandHint()
-    {
-        var t = RemediationRenderer.Table(IntermediateOnly());
-        Assert.Contains(IntermediateNote, t);
-        Assert.DoesNotContain("certifactory ca", t);
-    }
-
-    [Fact]
-    public void Markdown_PrintsNoteAsPlainTextNotCode()
-    {
-        var m = RemediationRenderer.Markdown(IntermediateOnly());
-        Assert.Contains($"| {IntermediateNote} |", m);
-        Assert.DoesNotContain("``", m);   // no empty code span for the missing command
-    }
-
-    [Fact]
-    public void Json_IncludesNote()
-    {
-        using var doc = System.Text.Json.JsonDocument.Parse(RemediationRenderer.Json(IntermediateOnly()));
-        var asset = doc.RootElement.GetProperty("assets")[0];
-        Assert.Equal(System.Text.Json.JsonValueKind.Null, asset.GetProperty("commandHint").ValueKind);
-        Assert.Equal(IntermediateNote, asset.GetProperty("note").GetString());
-    }
 }

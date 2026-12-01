@@ -12,7 +12,7 @@ All commands that accept an `exportDirectory` parameter will automatically creat
 
 # Algorithm options
 
-The `ca`, `server`, and `smime` commands accept an `--algorithm` flag that selects the signing algorithm for the generated certificate:
+The `ca`, `intermediate`, `server`, `smime`, and `codesign` commands accept an `--algorithm` flag that selects the signing algorithm for the generated certificate:
 
 | Value | Description | When to use |
 |---|---|---|
@@ -24,7 +24,7 @@ The `ca`, `server`, and `smime` commands accept an `--algorithm` flag that selec
 
 **Hybrid certificates** use non-critical X.509 extensions (`subjectAltPublicKeyInfo` 2.5.29.72, `altSignatureAlgorithm` 2.5.29.73, `altSignatureValue` 2.5.29.74) to embed a second signature alongside the classical one. Verifiers that don't understand these extensions ignore them and validate the cert as a normal RSA chain. Verifiers that do understand them can additionally validate the post-quantum alt chain.
 
-When issuing a leaf cert (`server` or `smime`), the leaf's algorithm is determined by `--algorithm`. The CA's algorithm is auto-detected from the loaded CA PFX — pass a hybrid CA and the leaf will be signed with hybrid two-pass TBS construction.
+When issuing a certificate from a CA (`intermediate`, `server`, `smime`, `codesign`), the new certificate's own key algorithm is determined by `--algorithm`. The CA's algorithm is auto-detected from the loaded CA PFX's key, and the CA signs with it. Pass a hybrid CA and the certificate will be signed with hybrid two-pass TBS construction. Algorithms may differ between tiers, e.g. an `ml-dsa-87` root signing an `ml-dsa-65` intermediate.
 
 # Commands
 
@@ -49,6 +49,30 @@ On Windows, install in the **Trusted Root Certification Authority** certificate 
 </details>
 
 <details>
+<summary><strong>intermediate</strong> — Generate Intermediate CA Certificate</summary>
+
+```
+certifactory intermediate <certificateName> <certificatePassword> <rootCA> <rootCAPassword> <exportDirectory> [--algorithm <name>]
+```
+
+| Parameter | Description |
+|---|---|
+| `certificateName` | The common name for the intermediate (issuing) CA, i.e. `"Soverance Issuing CA"`. |
+| `certificatePassword` | The password used to secure the resulting PFX bundle. |
+| `rootCA` | The path of the root CA PFX that will sign this intermediate. |
+| `rootCAPassword` | The password for the root CA PFX. |
+| `exportDirectory` | The directory where the resulting PFX file will be exported. |
+| `--algorithm` | (Optional) Algorithm for the intermediate's own key: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. The root's algorithm is auto-detected from its PFX. |
+
+Two-tier only: the intermediate gets path length 0, so it issues `server` / `smime` / `codesign` certificates but not further CAs. It's valid for 10 years, never past its root. Leaves issued from an intermediate carry its certificate in their PFX, so servers can present the full chain.
+
+On Windows, install in the **Intermediate Certification Authorities** certificate store.
+
+[Full documentation](docs/intermediate.md)
+
+</details>
+
+<details>
 <summary><strong>server</strong> — Generate Server Certificate</summary>
 
 ```
@@ -60,7 +84,7 @@ certifactory server <certificateName> <certificatePassword> <serverIP> <rootCA> 
 | `certificateName` | The certificate name for the server application, i.e. `"soverance.com"`. |
 | `certificatePassword` | The password used to secure the resulting PFX bundle. |
 | `serverIP` | The IP address of the server where this certificate will be installed. |
-| `rootCA` | The absolute path of the root CA PFX that will sign this certificate. |
+| `rootCA` | The absolute path of the issuing CA PFX that will sign this certificate: a root from `ca`, or an intermediate from `intermediate` (whose certificate is then bundled into this PFX). |
 | `rootCAPassword` | The password used to secure the Root CA PFX file. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
 | `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm options](#algorithm-options). |
@@ -81,7 +105,7 @@ certifactory smime <certificateName> <certificatePassword> <userEmail> <rootCA> 
 | `certificateName` | The certificate name, i.e. `"scott@soverance.com"`. |
 | `certificatePassword` | The password used to secure the resulting PFX bundle. |
 | `userEmail` | The email address of the user account. |
-| `rootCA` | The absolute path of the root CA PFX that will sign this certificate. |
+| `rootCA` | The absolute path of the issuing CA PFX that will sign this certificate: a root from `ca`, or an intermediate from `intermediate` (whose certificate is then bundled into this PFX). |
 | `rootCAPassword` | The password used to secure the Root CA PFX file. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
 | `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm options](#algorithm-options). |
@@ -366,6 +390,6 @@ For every controllable asset, the recommended target algorithm follows a fixed p
 
 Root CAs get ML-DSA-87, the highest NIST category, because they live longest (typically 20+ years) and losing one compromises everything under it. The extra ~1.3 KB per signature is cheap insurance against future cryptanalysis of module lattices. Intermediates are shorter-lived and rotated more often, so they stay on ML-DSA-65.
 
-**Intermediate CAs get a note, not a command.** `certifactory ca` only creates self-signed roots, so running it for an intermediate would mint a new root instead of re-issuing the intermediate. `remediate` instead prints *"Re-issue from its issuing CA with an ml-dsa-65 key (Certifactory cannot issue intermediate CAs yet)"* in place of a command hint. The intermediate still counts as controllable.
+Each controllable asset gets the command that re-issues its role: `ca` for a root, `intermediate` for an intermediate (signed by its existing root; `ca` would mint a new root instead), and `server` for a leaf (signed by whichever CA issued it).
 
 Full command reference (flags, exit codes, examples): [docs/remediate.md](docs/remediate.md).

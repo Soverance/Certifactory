@@ -101,28 +101,22 @@ maximum compatibility during the transition.
 Each recommendation comes with a copy-pasteable command hint, e.g.:
 
 ```
-certifactory server "example.com" <password> <server-ip> <root-ca.pfx> <root-ca-pw> ./out --algorithm hybrid
+certifactory server "example.com" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm hybrid
 certifactory ca "Example Root CA" <password> ./out --algorithm ml-dsa-87
+certifactory intermediate "Example Issuing CA" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm ml-dsa-65
 ```
 
-**Intermediate CAs are the exception.** `certifactory ca` only creates
-self-signed roots, so running it for an intermediate would mint a brand-new
-root rather than re-issue the intermediate under its existing one. Instead of
-a command, an intermediate gets a plain-language note:
-
-```
-Re-issue from its issuing CA with an ml-dsa-65 key (Certifactory cannot issue intermediate CAs yet).
-```
-
-It still counts as **controllable** — you hold its key, so the fix is yours to
-make, just not with a Certifactory command.
+An intermediate CA is re-issued with [`intermediate`](intermediate.md), signed
+by its existing root — not with `ca`, which would mint a brand-new root. A
+leaf's `<issuing-ca.pfx>` is whichever CA signed it: its root, or its
+intermediate.
 
 ## Arguments and Options
 
 | Option | Description |
 |---|---|
 | `--input <file>` | (Optional) Read the CBOM from this file instead of standard input. |
-| `--format table\|json` | (Optional) Console output format. `table` (default) prints a human-readable playbook headline plus the controllable worst-first list. `json` prints the full machine-readable plan: bucket counts, custody-enrichment flag, and every asset with its action, target algorithm, command hint, and note. |
+| `--format table\|json` | (Optional) Console output format. `table` (default) prints a human-readable playbook headline plus the controllable worst-first list. `json` prints the full machine-readable plan: bucket counts, custody-enrichment flag, and every asset with its action, target algorithm, and command hint. |
 | `--report <path.md>` | (Optional) In addition to the console output, write a shareable Markdown remediation report to this path. |
 | `--top <N>` | (Optional) Limit the controllable action list (both the console table and the Markdown report) to the N highest-risk assets. Default: **20**. |
 | `--quantum-year <YYYY>` | (Optional) Mosca time-horizon override, passed through to the underlying risk scoring. Only takes effect when paired with `--data-shelf-life`. |
@@ -151,17 +145,15 @@ Prints the playbook headline (`Remediation plan: N controllable · N
 vendor-dependent · N manual-review · N already safe (N assets)`), a custody
 note if the input CBOM lacked custody enrichment, and the top `--top`
 controllable assets worst first, each with its target algorithm and a
-copy-pasteable command hint (or, for an intermediate CA, the re-issue note).
+copy-pasteable command hint.
 
 ### `--format json`
 
 Prints the same plan as a single JSON object to stdout — bucket counts,
 `custodyPresent`, `timestamp`, and an `assets` array where every asset
 (controllable or not) carries its score, grade, action, target algorithm,
-command hint (`null` when the action isn't `ReissuePqc`, or when no
-Certifactory command can do the reissue), and `note` (plain-language guidance
-set in place of the command hint for intermediate CAs; otherwise `null`).
-Intended for tooling/automation rather than human reading.
+and command hint (`null` when the action isn't `ReissuePqc`). Intended for
+tooling/automation rather than human reading.
 
 ### `--report <path.md>`
 
@@ -223,7 +215,7 @@ Controllable — fix these (worst first), top 2:
    88.0  [F]  CN=Example Root CA   reissue → ml-dsa-87
             certifactory ca "Example Root CA" <password> ./out --algorithm ml-dsa-87
    25.5  [B]  CN=example.com   reissue → hybrid
-            certifactory server "example.com" <password> <server-ip> <root-ca.pfx> <root-ca-pw> ./out --algorithm hybrid
+            certifactory server "example.com" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm hybrid
 ```
 
 ## Roadmap

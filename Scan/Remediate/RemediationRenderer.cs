@@ -41,7 +41,7 @@ public static class RemediationRenderer
         {
             var r = p.Controllable[i];
             sb.AppendLine($"  {r.Score,5:0.0}  [{r.Grade}]  {r.Name}   reissue → {r.Target.ToAlgorithmId()}");
-            sb.AppendLine($"            {r.CommandHint ?? r.Note}");
+            sb.AppendLine($"            {r.CommandHint}");
         }
         return sb.ToString();
     }
@@ -65,8 +65,7 @@ public static class RemediationRenderer
                 grade = r.Grade.ToString(),
                 action = r.Action.ToString(),
                 target = r.Target.ToAlgorithmId(),
-                commandHint = r.CommandHint,
-                note = r.Note
+                commandHint = r.CommandHint
             })
         };
         return JsonSerializer.Serialize(projection, new JsonSerializerOptions { WriteIndented = true });
@@ -91,8 +90,7 @@ public static class RemediationRenderer
         for (int i = 0; i < n; i++)
         {
             var r = p.Controllable[i];
-            string action = r.CommandHint is not null ? $"`{r.CommandHint}`" : r.Note ?? "";
-            sb.AppendLine($"| {i + 1} | {r.Score:0.0} | {r.Grade} | {r.Name} | {r.Target.ToAlgorithmId()} | {action} |");
+            sb.AppendLine($"| {i + 1} | {r.Score:0.0} | {r.Grade} | {r.Name} | {r.Target.ToAlgorithmId()} | `{r.CommandHint}` |");
         }
         sb.AppendLine();
         sb.AppendLine("## Monitoring");

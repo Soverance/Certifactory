@@ -124,6 +124,27 @@ public class CbomBuilderTests
         doc.Dependencies.Select(d => d.Ref).Should().OnlyHaveUniqueItems();
     }
 
+    private static string? Custody(CbomDocument doc) =>
+        doc.Components.Single(c => c.CryptoProperties?.AssetType == "certificate")
+            .Properties?.FirstOrDefault(p => p.Name == "certifactory:certificate:custody")?.Value;
+
+    // The same cert found as both a public .crt and a keyed .pfx: custody must reflect
+    // the strongest evidence (owned-key > public-only > undetermined), not read order.
+    [Theory]
+    [InlineData(false, true,  "owned-key")]   // .crt read first, then .pfx
+    [InlineData(true,  false, "owned-key")]   // .pfx read first, then .crt
+    [InlineData(null,  true,  "owned-key")]
+    [InlineData(null,  false, "public-only")]
+    [InlineData(false, null,  "public-only")]
+    [InlineData(null,  null,  null)]          // never inspected -> property omitted
+    public void Duplicate_thumbprint_custody_merges_to_strongest_evidence(bool? first, bool? second, string? expected)
+    {
+        var doc = CbomBuilder.Build(
+            new[] { Rsa("dup") with { HasPrivateKey = first }, Rsa("dup") with { HasPrivateKey = second } },
+            "HOST", "2026-12-01T00:00:00Z", "1.0.0");
+        Custody(doc).Should().Be(expected);
+    }
+
     private static DiscoveredCertificate RootCa(string thumb) => new(
         SubjectName: "CN=root", IssuerName: "CN=root", // self-signed
         NotBefore: new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
