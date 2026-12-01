@@ -73,6 +73,30 @@ public class QuantumClassifierTests
     public void Classifies_hardness_assumption_family(string oid, string expectedFamily)
         => QuantumClassifier.Classify(oid).Family.Should().Be(expectedFamily);
 
+    // Legacy / less common algorithms that real OS certificate stores contain (e.g. SHA-1,
+    // MD5 and MD2 RSA roots in every Windows Trusted Root store). All Shor-breakable.
+    [Theory]
+    [InlineData("1.2.840.113549.1.1.2",    "RSA with MD2",    AlgorithmFamily.IntegerFactorization)]
+    [InlineData("1.2.840.113549.1.1.4",    "RSA with MD5",    AlgorithmFamily.IntegerFactorization)]
+    [InlineData("1.2.840.113549.1.1.5",    "RSA with SHA-1",  AlgorithmFamily.IntegerFactorization)]
+    [InlineData("1.2.840.113549.1.1.10",   "RSASSA-PSS",      AlgorithmFamily.IntegerFactorization)]
+    [InlineData("1.2.840.113549.1.1.14",   "RSA with SHA-224",AlgorithmFamily.IntegerFactorization)]
+    [InlineData("1.2.840.10045.4.1",       "ECDSA with SHA-1",AlgorithmFamily.EllipticCurveDiscreteLog)]
+    [InlineData("1.2.840.10045.4.3.1",     "ECDSA with SHA-224", AlgorithmFamily.EllipticCurveDiscreteLog)]
+    [InlineData("1.3.101.112",             "Ed25519",         AlgorithmFamily.EllipticCurveDiscreteLog)]
+    [InlineData("1.3.101.113",             "Ed448",           AlgorithmFamily.EllipticCurveDiscreteLog)]
+    [InlineData("1.2.840.10040.4.1",       "DSA",             AlgorithmFamily.FiniteFieldDiscreteLog)]
+    [InlineData("1.2.840.10040.4.3",       "DSA with SHA-1",  AlgorithmFamily.FiniteFieldDiscreteLog)]
+    [InlineData("2.16.840.1.101.3.4.3.2",  "DSA with SHA-256",AlgorithmFamily.FiniteFieldDiscreteLog)]
+    public void Legacy_classical_algorithms_are_quantum_vulnerable_not_unknown(string oid, string name, string family)
+    {
+        var c = QuantumClassifier.Classify(oid);
+        c.Name.Should().Be(name);
+        c.Readiness.Should().Be(PqReadiness.Vulnerable);
+        c.Family.Should().Be(family);
+        c.Primitive.Should().NotBe("unknown");
+    }
+
     [Fact]
     public void Family_values_are_the_documented_kebab_case_vocabulary()
     {

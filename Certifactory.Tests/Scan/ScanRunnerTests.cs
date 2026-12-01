@@ -95,7 +95,7 @@ public class ScanRunnerTests
             CertificatePurpose.RootCa, "scan-root", "Pass", rootSigner, ServerIp: null, EmailAddress: null, Issuer: null));
         var rootPath = Path.Combine(caDir, "root.pfx");
         File.WriteAllBytes(rootPath, rootPfx);
-        var root = new System.Security.Cryptography.X509Certificates.X509Certificate2(rootPath, "Pass");
+        var root = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(rootPath, "Pass");
 
         var interSigner = SignerFactory.Create(KnownAlgorithms.Rsa4096);
         interSigner.GenerateKeyPair();
@@ -104,7 +104,7 @@ public class ScanRunnerTests
             Issuer: new IssuerInfo(root, Soverance.Certifactory.Common.LoadCaSigner(root, rootPath, "Pass"))));
         var interPath = Path.Combine(scanDir, "issuing.pfx");
         File.WriteAllBytes(interPath, interPfx);
-        var inter = new System.Security.Cryptography.X509Certificates.X509Certificate2(interPath, "Pass");
+        var inter = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(interPath, "Pass");
 
         var leafSigner = SignerFactory.Create(KnownAlgorithms.Rsa4096);
         leafSigner.GenerateKeyPair();

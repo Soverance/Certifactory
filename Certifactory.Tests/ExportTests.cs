@@ -24,7 +24,7 @@ public class ExportTests
             EmailAddress: null, Issuer: issuerInfo));
         var path = Path.Combine(Directory.CreateTempSubdirectory().FullName, name + ".pfx");
         File.WriteAllBytes(path, pfx);
-        return (path, new X509Certificate2(path, "Pass"));
+        return (path, X509CertificateLoader.LoadPkcs12FromFile(path, "Pass"));
     }
 
     private static (string Path, X509Certificate2 Cert) WriteRoot(string algorithm, string name)
@@ -80,7 +80,7 @@ public class ExportTests
         Cryptography.exportCertificatePem(root.Path, "Pass", outDir);
 
         // What `export` wrote before PQ support: .NET PKCS#1 key PEM + .NET certificate PEM.
-        var dotnet = new X509Certificate2(root.Path, "Pass", X509KeyStorageFlags.Exportable);
+        var dotnet = X509CertificateLoader.LoadPkcs12FromFile(root.Path, "Pass", X509KeyStorageFlags.Exportable);
         var oldPem = dotnet.GetRSAPrivateKey()!.ExportRSAPrivateKeyPem();
         var newPem = File.ReadAllText(Path.Combine(outDir, "exp-rsa.key.pem"));
 
@@ -125,7 +125,7 @@ public class ExportTests
         var certPublic = Org.BouncyCastle.Security.DotNetUtilities.FromX509Certificate(root.Cert).GetPublicKey();
         AssertKeyPairMatches(algorithm, Org.BouncyCastle.Security.PrivateKeyFactory.CreateKey(der), certPublic);
 
-        new X509Certificate2(Path.Combine(outDir, "exp-pq.crt.pem")).Thumbprint.Should().Be(root.Cert.Thumbprint);
+        PemCerts(Path.Combine(outDir, "exp-pq.crt.pem")).Single().Thumbprint.Should().Be(root.Cert.Thumbprint);
         File.Exists(Path.Combine(outDir, "exp-pq.alt.key.pem")).Should().BeFalse();
     }
 
@@ -152,6 +152,17 @@ public class ExportTests
         AssertKeyPairMatches(KnownAlgorithms.MlDsa65,
             Org.BouncyCastle.Security.PrivateKeyFactory.CreateKey(altDer),
             Org.BouncyCastle.Security.PublicKeyFactory.CreateKey(altSpki));
+    }
+
+    [Theory]
+    [InlineData(KnownAlgorithms.Rsa4096)]
+    [InlineData(KnownAlgorithms.MlDsa65)]
+    [InlineData(KnownAlgorithms.Hybrid)]
+    public void Testpfx_checks_the_password_for_every_key_type(string algorithm)
+    {
+        var root = WriteRoot(algorithm, "testpfx-" + algorithm);
+        Cryptography.testPfxPassword(root.Path, "Pass").Should().BeTrue();
+        Cryptography.testPfxPassword(root.Path, "wrong").Should().BeFalse();
     }
 
     private static List<X509Certificate2> PemCerts(string path)

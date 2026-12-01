@@ -74,6 +74,20 @@ public static class QuantumClassifier
         Add("1.2.840.10045.4.3.3",   "ECDSA with SHA-384","signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.EllipticCurveDiscreteLog);
         Add("1.2.840.10045.4.3.4",   "ECDSA with SHA-512","signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.EllipticCurveDiscreteLog);
 
+        // --- Legacy / less common classical algorithms found in real OS stores (all Shor-breakable) ---
+        Add("1.2.840.113549.1.1.2",  "RSA with MD2",      "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.IntegerFactorization);
+        Add("1.2.840.113549.1.1.4",  "RSA with MD5",      "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.IntegerFactorization);
+        Add("1.2.840.113549.1.1.5",  "RSA with SHA-1",    "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.IntegerFactorization);
+        Add("1.2.840.113549.1.1.10", "RSASSA-PSS",        "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.IntegerFactorization);
+        Add("1.2.840.113549.1.1.14", "RSA with SHA-224",  "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.IntegerFactorization);
+        Add("1.2.840.10045.4.1",     "ECDSA with SHA-1",  "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.EllipticCurveDiscreteLog);
+        Add("1.2.840.10045.4.3.1",   "ECDSA with SHA-224","signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.EllipticCurveDiscreteLog);
+        Add("1.3.101.112",           "Ed25519",           "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.EllipticCurveDiscreteLog); // key + signature OID
+        Add("1.3.101.113",           "Ed448",             "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.EllipticCurveDiscreteLog); // key + signature OID
+        Add("1.2.840.10040.4.1",     "DSA",               "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.FiniteFieldDiscreteLog);   // id-dsa (key)
+        Add("1.2.840.10040.4.3",     "DSA with SHA-1",    "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.FiniteFieldDiscreteLog);
+        Add("2.16.840.1.101.3.4.3.2", "DSA with SHA-256", "signature", PqReadiness.Vulnerable, 0, null, AlgorithmFamily.FiniteFieldDiscreteLog);
+
         // --- NIST PQC standards, quantum-safe (FIPS 204 / 205) ---
         // ML-DSA parameter sets target NIST security categories 2/3/5.
         Add("2.16.840.1.101.3.4.3.17", "ML-DSA-44", "signature", PqReadiness.QuantumSafe, 2, "44", AlgorithmFamily.ModuleLattice);

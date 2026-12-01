@@ -28,8 +28,7 @@ public class IntermediateCaTests
     {
         var path = Path.Combine(Directory.CreateTempSubdirectory().FullName, name + ".pfx");
         File.WriteAllBytes(path, pfxBytes);
-        var reloaded = new X509Certificate2(path, "Pass",
-            X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+        var reloaded = PfxExporter.LoadCertificate(path, "Pass");
         return new OnDiskCa(reloaded, path, Common.LoadCaSigner(reloaded, path, "Pass"));
     }
 
@@ -273,7 +272,7 @@ public class IntermediateCaTests
         subjects.Should().BeEquivalentTo(new[] { "CN=leaf.example.com", "CN=Test Issuing CA" });
 
         // .NET and the key extractor still resolve the leaf + its own key, not the intermediate.
-        var loaded = new X509Certificate2(pfx, "Pass", X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+        var loaded = X509CertificateLoader.LoadPkcs12(pfx, "Pass", X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
         loaded.Subject.Should().Be("CN=leaf.example.com");
         loaded.HasPrivateKey.Should().BeTrue();
         var kp = PfxExporter.ExtractKeyPair(pfx, "Pass");

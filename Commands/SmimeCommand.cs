@@ -46,8 +46,7 @@ public static class SmimeCommand
 
             Common.EnsureDirectoryExists(dir);
 
-            var caCert = new X509Certificate2(ca, caPwd,
-                X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+            var caCert = Pq.PfxExporter.LoadCertificate(ca, caPwd);   // public cert only; keys come from BouncyCastle
             var caSigner = Common.LoadCaSigner(caCert, ca, caPwd);
 
             var leafSigner = Pq.SignerFactory.Create(algo);

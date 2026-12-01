@@ -64,7 +64,7 @@ public class PfxEncryptionTests
     {
         var pfx = RootPfx(KnownAlgorithms.Rsa4096);
 
-        var cert = new System.Security.Cryptography.X509Certificates.X509Certificate2(pfx, "Pass",
+        var cert = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(pfx, "Pass",
             System.Security.Cryptography.X509Certificates.X509KeyStorageFlags.MachineKeySet
             | System.Security.Cryptography.X509Certificates.X509KeyStorageFlags.Exportable);
         cert.HasPrivateKey.Should().BeTrue();

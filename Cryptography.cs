@@ -27,7 +27,9 @@ public class Cryptography
     {
         try
         {
-            X509Certificate2 cert = new X509Certificate2(certificatePfx, certificatePassword, X509KeyStorageFlags.MachineKeySet);
+            // Loaded via BouncyCastle without importing the key, so this works for every
+            // key type (ML-DSA / SLH-DSA keys are refused by the Windows machine key store).
+            X509Certificate2 cert = Pq.PfxExporter.LoadCertificate(certificatePfx, certificatePassword);
             Console.WriteLine("Password is correct.");
             Console.WriteLine("Subject = " + cert.Subject);
             Console.WriteLine("Thumbprint = " + cert.Thumbprint);
@@ -36,8 +38,9 @@ public class Cryptography
             Console.WriteLine("Not After = " + cert.NotAfter);
             return true;
         }
-        catch (CryptographicException)
+        catch (Exception ex) when (ex is CryptographicException or IOException or InvalidOperationException)
         {
+            // BouncyCastle reports a wrong password / corrupt file as IOException (MAC invalid).
             Console.WriteLine("Password is incorrect, or the PFX file is invalid.");
             return false;
         }

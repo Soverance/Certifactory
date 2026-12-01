@@ -78,21 +78,40 @@ public static class PfxExporter
     }
 
     /// <summary>
-    /// Bundles a BC X509 cert + private key into a PFX byte array, then loads
-    /// it as a .NET X509Certificate2 (the type the rest of the app uses).
-    /// For hybrid certs, pass <paramref name="altPrivateKey"/> to also embed
-    /// the alt private key in the PKCS#12 store.
+    /// Loads the certificate of a PFX's (primary) key entry — the leaf, never a bundled
+    /// issuer — as a .NET <see cref="X509Certificate2"/> WITHOUT its private key.
+    ///
+    /// Certifactory performs every private-key operation through BouncyCastle
+    /// (<see cref="ExtractKeyPair(string, string)"/>), so the .NET object is only ever
+    /// used for its subject, thumbprint, extensions and validity. Not importing the key
+    /// keeps PQ keys out of the OS key stores entirely: on .NET 10, importing ML-DSA /
+    /// SLH-DSA keys into the Windows machine key set fails with "Access denied" for
+    /// non-admin users, and on other platforms depends on the OpenSSL version.
+    /// Throws if the password is wrong or the file is not a PFX with a key entry.
     /// </summary>
-    public static X509Certificate2 ToX509Certificate2(
-        Org.BouncyCastle.X509.X509Certificate bcCert,
-        AsymmetricKeyParameter privateKey,
-        string friendlyName,
-        string password,
-        AsymmetricKeyParameter? altPrivateKey = null)
+    public static X509Certificate2 LoadCertificate(string pfxPath, string password)
     {
-        byte[] bytes = ToPfxBytes(bcCert, privateKey, friendlyName, password, altPrivateKey);
-        return new X509Certificate2(bytes, password,
-            X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+        ArgumentNullException.ThrowIfNull(pfxPath);
+        return LoadCertificate(File.ReadAllBytes(pfxPath), password);
+    }
+
+    /// <summary>Bytes overload of <see cref="LoadCertificate(string, string)"/>.</summary>
+    public static X509Certificate2 LoadCertificate(byte[] pfxBytes, string password)
+    {
+        ArgumentNullException.ThrowIfNull(pfxBytes);
+        ArgumentNullException.ThrowIfNull(password);
+        var store = new Pkcs12StoreBuilder().Build();
+        using (var ms = new MemoryStream(pfxBytes))
+            store.Load(ms, password.ToCharArray());
+
+        foreach (string alias in store.Aliases)
+        {
+            if (store.IsKeyEntry(alias) && !alias.EndsWith("-alt"))
+                return X509CertificateLoader.LoadCertificate(store.GetCertificate(alias).Certificate.GetEncoded());
+        }
+        throw new InvalidOperationException(
+            "PFX contains no private key entry. " +
+            "Was the file generated without a private key, or is the password wrong?");
     }
 
     /// <summary>

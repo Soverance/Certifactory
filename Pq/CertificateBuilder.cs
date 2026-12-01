@@ -38,16 +38,9 @@ public static class CertificateBuilder
     /// <summary>
     /// Builds an X.509 certificate per <paramref name="spec"/>. Returns the
     /// .NET <see cref="X509Certificate2"/> for inspection (subject, extensions,
-    /// thumbprint, etc.) — used primarily by tests.
-    ///
-    /// <para>
-    /// <b>Do NOT call <see cref="X509Certificate2.Export(X509ContentType, string)"/>
-    /// on the result with <see cref="X509ContentType.Pfx"/></b> — for ML-DSA / SLH-DSA
-    /// certs, the .NET cert layer cannot re-serialize the private key and throws
-    /// <see cref="System.Security.Cryptography.CryptographicException"/>. CLI code
-    /// that needs to write the PFX to disk must use <see cref="BuildCertificateWithPfx"/>
-    /// instead, which exposes the BC-produced bytes directly.
-    /// </para>
+    /// thumbprint, etc.) — used primarily by tests. The returned certificate has
+    /// NO private key; CLI code that writes the PFX to disk must use
+    /// <see cref="BuildCertificateWithPfx"/>, which exposes the BC-produced bytes.
     /// </summary>
     public static X509Certificate2 BuildCertificate(CertificateSpec spec)
     {
@@ -57,12 +50,10 @@ public static class CertificateBuilder
 
     /// <summary>
     /// Builds an X.509 certificate per <paramref name="spec"/> and returns
-    /// both the loaded <see cref="X509Certificate2"/> (for inspection — e.g.
-    /// thumbprint) and the BC-produced PFX bytes (for direct write to disk).
-    /// CLI handlers must use this overload instead of calling
-    /// <see cref="X509Certificate2.Export(X509ContentType, string)"/> on the
-    /// returned cert, because .NET's StorePal cannot re-serialize ML-DSA /
-    /// SLH-DSA private keys.
+    /// both the <see cref="X509Certificate2"/> (public certificate only, for
+    /// inspection — e.g. thumbprint) and the BC-produced PFX bytes, which hold the
+    /// private key(s), for direct write to disk. Private keys are never imported
+    /// into a .NET / OS key store.
     /// </summary>
     public static (X509Certificate2 Certificate, byte[] PfxBytes) BuildCertificateWithPfx(CertificateSpec spec)
     {
@@ -96,8 +87,9 @@ public static class CertificateBuilder
 
         byte[] pfxBytes = PfxExporter.ToPfxBytes(
             bcCert, primaryKey, spec.CommonName, spec.Password, altKey, BundledChain(spec));
-        var cert = new X509Certificate2(pfxBytes, spec.Password,
-            X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+        // Public certificate only: the private key(s) live in pfxBytes and are never
+        // imported into a .NET / OS key store (see PfxExporter.LoadCertificate).
+        var cert = X509CertificateLoader.LoadCertificate(bcCert.GetEncoded());
         return (cert, pfxBytes);
     }
 
