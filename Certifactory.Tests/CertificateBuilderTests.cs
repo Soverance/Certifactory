@@ -267,13 +267,15 @@ public class CertificateBuilderTests
         act.Should().Throw<System.Security.Cryptography.CryptographicException>();
     }
 
-    [Fact]
-    public void ML_DSA_CA_roundtrips_through_PFX_and_can_sign_leaves()
+    [Theory]
+    [InlineData(KnownAlgorithms.MlDsa65, "2.16.840.1.101.3.4.3.18")] // id-ml-dsa-65
+    [InlineData(KnownAlgorithms.MlDsa87, "2.16.840.1.101.3.4.3.19")] // id-ml-dsa-87
+    public void ML_DSA_CA_roundtrips_through_PFX_and_can_sign_leaves(string caAlgorithm, string caSigOid)
     {
         // Build an ML-DSA CA, write its PFX to disk via the Task 4.4 pathway,
         // then reload via ExtractKeyPair and use the loaded keypair to sign
         // a leaf cert. This is the end-to-end roundtrip the CLI actually does.
-        var caSigner = SignerFactory.Create(KnownAlgorithms.MlDsa65);
+        var caSigner = SignerFactory.Create(caAlgorithm);
         caSigner.GenerateKeyPair();
         var (caCert, pfxBytes) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
             CertificatePurpose.RootCa, "roundtrip-ca", "Pass", caSigner,
@@ -291,6 +293,7 @@ public class CertificateBuilderTests
             // Detect algorithm + extract keypair from disk (the path Task 4.5 fixed)
             var detectedSigner = SignerFactory.CreateForCertificate(reloaded);
             detectedSigner.Should().BeOfType<MlDsaSigner>();
+            detectedSigner.AlgorithmId.Should().Be(caAlgorithm);
             detectedSigner.LoadKeyPair(PfxExporter.ExtractKeyPair(tempPath, "Pass"));
 
             // Issue a leaf cert from the reloaded CA
@@ -304,6 +307,7 @@ public class CertificateBuilderTests
 
             leaf.Issuer.Should().Be("CN=roundtrip-ca");
             leaf.Subject.Should().Be("CN=leaf.example.com");
+            leaf.SignatureAlgorithm.Value.Should().Be(caSigOid); // signed with the CA's parameter set
 
             // Load-bearing: leaf's ML-DSA signature was actually computed with
             // the CA's reloaded private key — proves the round-trip preserves

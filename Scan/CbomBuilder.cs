@@ -32,6 +32,10 @@ public static class CbomBuilder
                 Type = "cryptographic-asset",
                 BomRef = "alg:" + oid,
                 Name = cls.Name,
+                Properties = new List<Property>
+                {
+                    new() { Name = AlgorithmFamily.PropertyName, Value = cls.Family }
+                },
                 CryptoProperties = new CryptoProperties
                 {
                     AssetType = "algorithm",

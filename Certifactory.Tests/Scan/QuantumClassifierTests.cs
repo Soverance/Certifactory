@@ -50,6 +50,41 @@ public class QuantumClassifierTests
     }
 
     [Fact]
+    public void MlDsa87_oid_is_quantum_safe_level_5()
+    {
+        var c = QuantumClassifier.Classify("2.16.840.1.101.3.4.3.19"); // id-ml-dsa-87
+        c.Name.Should().Be("ML-DSA-87");
+        c.Readiness.Should().Be(PqReadiness.QuantumSafe);
+        c.NistQuantumSecurityLevel.Should().Be(5);
+    }
+
+    [Theory]
+    [InlineData("1.2.840.113549.1.1.1",    AlgorithmFamily.IntegerFactorization)]   // rsaEncryption
+    [InlineData("1.2.840.113549.1.1.11",   AlgorithmFamily.IntegerFactorization)]   // sha256WithRSA
+    [InlineData("1.2.840.113549.1.1.13",   AlgorithmFamily.IntegerFactorization)]   // sha512WithRSA
+    [InlineData("1.2.840.10045.2.1",       AlgorithmFamily.EllipticCurveDiscreteLog)] // id-ecPublicKey
+    [InlineData("1.2.840.10045.4.3.2",     AlgorithmFamily.EllipticCurveDiscreteLog)] // ecdsa-with-SHA256
+    [InlineData("2.16.840.1.101.3.4.3.17", AlgorithmFamily.ModuleLattice)]          // ML-DSA-44
+    [InlineData("2.16.840.1.101.3.4.3.18", AlgorithmFamily.ModuleLattice)]          // ML-DSA-65
+    [InlineData("2.16.840.1.101.3.4.3.19", AlgorithmFamily.ModuleLattice)]          // ML-DSA-87
+    [InlineData("2.16.840.1.101.3.4.3.20", AlgorithmFamily.HashBased)]              // SLH-DSA-SHA2-128s
+    [InlineData("2.16.840.1.101.3.4.3.24", AlgorithmFamily.HashBased)]              // SLH-DSA-SHA2-256s
+    [InlineData("1.2.3.4.5",               AlgorithmFamily.Unknown)]
+    public void Classifies_hardness_assumption_family(string oid, string expectedFamily)
+        => QuantumClassifier.Classify(oid).Family.Should().Be(expectedFamily);
+
+    [Fact]
+    public void Family_values_are_the_documented_kebab_case_vocabulary()
+    {
+        AlgorithmFamily.IntegerFactorization.Should().Be("integer-factorization");
+        AlgorithmFamily.EllipticCurveDiscreteLog.Should().Be("elliptic-curve-discrete-log");
+        AlgorithmFamily.FiniteFieldDiscreteLog.Should().Be("finite-field-discrete-log");
+        AlgorithmFamily.ModuleLattice.Should().Be("module-lattice");
+        AlgorithmFamily.HashBased.Should().Be("hash-based");
+        AlgorithmFamily.Unknown.Should().Be("unknown");
+    }
+
+    [Fact]
     public void Unknown_oid_is_not_applicable()
     {
         var c = QuantumClassifier.Classify("1.2.3.4.5");

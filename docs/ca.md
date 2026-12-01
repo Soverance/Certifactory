@@ -13,7 +13,7 @@ certifactory ca <certificateName> <certificatePassword> <exportDirectory> [--alg
 | `certificateName` | The certificate name for the root certificate authority, i.e. `"encryption.soverance.com"`. |
 | `certificatePassword` | The password used to secure the resulting PFX certificate bundle. |
 | `exportDirectory` | The file path to a directory where the resulting PFX file will be exported. The directory will be created if it does not exist. |
-| `--algorithm` | (Optional) Signing algorithm: `rsa-4096` (default), `ml-dsa-65`, `slh-dsa-256s`, or `hybrid`. See [Algorithm selection](#algorithm-selection) below. |
+| `--algorithm` | (Optional) Signing algorithm: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, or `hybrid`. See [Algorithm selection](#algorithm-selection) below. |
 
 ## Details
 
@@ -29,6 +29,12 @@ Example — generate a hybrid root CA (RSA-4096 primary + ML-DSA-65 alt-signatur
 
 ```
 certifactory ca my-org-root MyPass /etc/certs --algorithm hybrid
+```
+
+Example — generate an ML-DSA-87 root (NIST category 5, the strongest ML-DSA parameter set; what `remediate` recommends for root CAs):
+
+```
+certifactory ca my-org-root MyPass /etc/certs --algorithm ml-dsa-87
 ```
 
 Example — generate an SLH-DSA root for an air-gapped offline signing facility (conservative hash-based PQC):

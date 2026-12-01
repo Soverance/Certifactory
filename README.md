@@ -17,8 +17,9 @@ The `ca`, `server`, and `smime` commands accept an `--algorithm` flag that selec
 | Value | Description | When to use |
 |---|---|---|
 | `rsa-4096` (default) | Classical RSA-4096 with SHA-256 | Maximum compatibility — every existing client trusts it |
-| `ml-dsa-65` | FIPS 204 ML-DSA-65 (post-quantum lattice signatures) | Internal-only deployments where you control all clients and want pure PQC |
-| `slh-dsa-256s` | FIPS 205 SLH-DSA-SHA2-256s (hash-based) | Long-lived offline root CAs where signature size doesn't matter and conservative security assumptions are paramount |
+| `ml-dsa-65` | FIPS 204 ML-DSA-65 (post-quantum lattice signatures, NIST category 3) | Internal-only deployments where you control all clients and want pure PQC |
+| `ml-dsa-87` | FIPS 204 ML-DSA-87 (post-quantum lattice signatures, NIST category 5 — the highest) | Long-lived root CAs: the strongest ML-DSA parameter set for ~1.3 KB more per signature (4,627 vs 3,309 bytes) |
+| `slh-dsa-256s` | FIPS 205 SLH-DSA-SHA2-256s (hash-based) | Long-lived offline root CAs where signature size (29,792 bytes on every cert it signs) doesn't matter and conservative, lattice-free security assumptions are paramount |
 | `hybrid` | RSA-4096 primary + ML-DSA-65 alt-signature (X.509:2019 alt-sig extensions) | Production deployments — legacy clients see classical RSA, PQ-aware clients can validate the alt chain |
 
 **Hybrid certificates** use non-critical X.509 extensions (`subjectAltPublicKeyInfo` 2.5.29.72, `altSignatureAlgorithm` 2.5.29.73, `altSignatureValue` 2.5.29.74) to embed a second signature alongside the classical one. Verifiers that don't understand these extensions ignore them and validate the cert as a normal RSA chain. Verifiers that do understand them can additionally validate the post-quantum alt chain.
@@ -39,7 +40,7 @@ certifactory ca <certificateName> <certificatePassword> <exportDirectory> [--alg
 | `certificateName` | The certificate name for the root CA, i.e. `"encryption.soverance.com"`. |
 | `certificatePassword` | The password used to secure the resulting PFX bundle. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
-| `--algorithm` | (Optional) Signing algorithm: `rsa-4096` (default), `ml-dsa-65`, `slh-dsa-256s`, `hybrid`. See [Algorithm options](#algorithm-options). |
+| `--algorithm` | (Optional) Signing algorithm: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. See [Algorithm options](#algorithm-options). |
 
 On Windows, install in the **Trusted Root Certification Authority** certificate store.
 
@@ -62,7 +63,7 @@ certifactory server <certificateName> <certificatePassword> <serverIP> <rootCA> 
 | `rootCA` | The absolute path of the root CA PFX that will sign this certificate. |
 | `rootCAPassword` | The password used to secure the Root CA PFX file. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
-| `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `slh-dsa-256s`, `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm options](#algorithm-options). |
+| `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm options](#algorithm-options). |
 
 [Full documentation](docs/server.md)
 
@@ -83,7 +84,7 @@ certifactory smime <certificateName> <certificatePassword> <userEmail> <rootCA> 
 | `rootCA` | The absolute path of the root CA PFX that will sign this certificate. |
 | `rootCAPassword` | The password used to secure the Root CA PFX file. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
-| `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `slh-dsa-256s`, `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm options](#algorithm-options). |
+| `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm options](#algorithm-options). |
 
 On Windows, install in the **Trusted People** and user's **Personal** certificate stores.
 
@@ -332,8 +333,9 @@ For every controllable asset, the recommended target algorithm follows a fixed p
 
 | Precedence | Condition | Target |
 |---|---|---|
-| 1 | Role is `root-ca` or `intermediate-ca` | `ml-dsa-65` |
-| 2 | Non-CA, validity span ≥ **10 years**, and usage is `signature` | `slh-dsa-256s` |
-| 3 | Everything else (leaf / TLS endpoint, or shorter-lived / key-establishment) | `hybrid` |
+| 1 | Role is `root-ca` | `ml-dsa-87` |
+| 2 | Role is `intermediate-ca` | `ml-dsa-65` |
+| 3 | Non-CA, validity span ≥ **10 years**, and usage is `signature` | `slh-dsa-256s` |
+| 4 | Everything else (leaf / TLS endpoint, or shorter-lived / key-establishment) | `hybrid` |
 
 Full command reference (flags, exit codes, examples): [docs/remediate.md](docs/remediate.md).

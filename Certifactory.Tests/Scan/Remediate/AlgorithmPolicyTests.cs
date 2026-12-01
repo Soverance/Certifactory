@@ -11,8 +11,9 @@ using Xunit;
 public class AlgorithmPolicyTests
 {
     [Theory]
-    [InlineData("root-ca", "signature", 30, TargetAlgorithm.MlDsa65)]          // CA wins over long-validity
-    [InlineData("intermediate-ca", "signature", 30, TargetAlgorithm.MlDsa65)]
+    [InlineData("root-ca", "signature", 30, TargetAlgorithm.MlDsa87)]          // CA wins over long-validity; root → highest level
+    [InlineData("root-ca", "both", 2, TargetAlgorithm.MlDsa87)]                // root regardless of usage/validity
+    [InlineData("intermediate-ca", "signature", 30, TargetAlgorithm.MlDsa65)]  // shorter-lived, rotated more often
     [InlineData("leaf", "signature", 30, TargetAlgorithm.SlhDsa256s)]          // long-lived non-CA signing
     [InlineData("leaf", "signature", 10, TargetAlgorithm.SlhDsa256s)]          // boundary: >= 10 years
     [InlineData("leaf", "signature", 9, TargetAlgorithm.Hybrid)]               // below threshold

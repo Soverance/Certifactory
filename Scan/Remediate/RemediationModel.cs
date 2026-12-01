@@ -12,13 +12,14 @@ using Soverance.Certifactory.Scan.Risk;
 public enum RemediationAction { ReissuePqc, MonitorVendor, ManualReview, AlreadyHybrid, None }
 
 /// <summary>Recommended PQC target for a controllable asset (maps to KnownAlgorithms).</summary>
-public enum TargetAlgorithm { None, MlDsa65, SlhDsa256s, Hybrid }
+public enum TargetAlgorithm { None, MlDsa65, SlhDsa256s, Hybrid, MlDsa87 }
 
 public static class TargetAlgorithmExtensions
 {
     public static string ToAlgorithmId(this TargetAlgorithm t) => t switch
     {
         TargetAlgorithm.MlDsa65    => KnownAlgorithms.MlDsa65,
+        TargetAlgorithm.MlDsa87    => KnownAlgorithms.MlDsa87,
         TargetAlgorithm.SlhDsa256s => KnownAlgorithms.SlhDsa256s,
         TargetAlgorithm.Hybrid     => KnownAlgorithms.Hybrid,
         _                          => ""

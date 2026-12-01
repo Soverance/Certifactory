@@ -7,9 +7,13 @@ namespace Soverance.Certifactory.Scan.Remediate;
 
 /// <summary>
 /// Maps a controllable, quantum-vulnerable asset to a recommended PQC target.
-/// Precedence (first match wins): CA → ml-dsa-65; long-lived non-CA signing →
-/// slh-dsa-256s; everything else (leaf / TLS endpoint) → hybrid for interop.
-/// Single source of truth — extend here when Certifactory adds algorithms.
+/// Precedence (first match wins): root CA → ml-dsa-87; intermediate CA → ml-dsa-65;
+/// long-lived non-CA signing → slh-dsa-256s; everything else (leaf / TLS endpoint)
+/// → hybrid for interop. Roots get the highest NIST level because they live longest
+/// and their compromise is total — cheap insurance against future cryptanalysis of
+/// module lattices (e.g. Anthropic's Nov 2026 asymptotic quantum results, which do
+/// not threaten n=256 parameter sets today). Single source of truth — extend here
+/// when Certifactory adds algorithms.
 /// </summary>
 public static class AlgorithmPolicy
 {
@@ -20,7 +24,9 @@ public static class AlgorithmPolicy
     // usage: signature | key-establishment | both | unknown
     public static TargetAlgorithm Recommend(string role, string usage, double validitySpanYears)
     {
-        if (role is "root-ca" or "intermediate-ca")
+        if (role is "root-ca")
+            return TargetAlgorithm.MlDsa87;
+        if (role is "intermediate-ca")
             return TargetAlgorithm.MlDsa65;
         if (validitySpanYears >= LongValidityYears && usage == "signature")
             return TargetAlgorithm.SlhDsa256s;
