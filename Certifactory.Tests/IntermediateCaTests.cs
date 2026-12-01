@@ -221,6 +221,45 @@ public class IntermediateCaTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*hybrid issuer*");
     }
 
+    // ---- EKU nesting ----
+    // Windows treats a CA's EKU extension as a constraint on everything beneath it, so every
+    // EKU a Certifactory leaf carries must also appear on its root and its intermediate.
+
+    private static HashSet<string> Ekus(X509Certificate2 c) =>
+        c.Extensions.OfType<X509EnhancedKeyUsageExtension>().Single()
+            .EnhancedKeyUsages.OfType<System.Security.Cryptography.Oid>().Select(o => o.Value!).ToHashSet();
+
+    [Theory]
+    [InlineData(CertificatePurpose.Server, false)]
+    [InlineData(CertificatePurpose.Smime, false)]
+    [InlineData(CertificatePurpose.CodeSigning, false)]
+    [InlineData(CertificatePurpose.CodeSigning, true)]   // --authenticode: MS Individual Code Signing
+    public void Every_leaf_eku_is_allowed_by_its_root_and_intermediate(CertificatePurpose purpose, bool authenticode)
+    {
+        var root = Root();
+        var inter = Intermediate(root);
+        var signer = SignerFactory.Create(KnownAlgorithms.Rsa4096);
+        signer.GenerateKeyPair();
+        var leaf = CertificateBuilder.BuildCertificate(new CertificateSpec(
+            purpose, "leaf.example.com", "Pass", signer,
+            ServerIp: purpose == CertificatePurpose.Server ? "10.0.0.1" : null,
+            EmailAddress: purpose == CertificatePurpose.Smime ? "a@example.com" : null,
+            Issuer: inter.AsIssuer(), Authenticode: authenticode));
+
+        Ekus(leaf).Should().BeSubsetOf(Ekus(inter.Cert));
+        Ekus(inter.Cert).Should().BeSubsetOf(Ekus(root.Cert));
+    }
+
+    [Fact]
+    public void Root_and_intermediate_allow_authenticode_individual_code_signing()
+    {
+        var root = Root();
+        var inter = Intermediate(root);
+        Ekus(root.Cert).Should().Contain("1.3.6.1.4.1.311.2.1.21");
+        Ekus(inter.Cert).Should().Contain("1.3.6.1.4.1.311.2.1.21");
+        Ekus(root.Cert).Should().NotContain("1.3.6.1.4.1.311.10.3.13");   // Lifetime Signing stays excluded
+    }
+
     // ---- PFX chain ----
 
     [Fact]

@@ -7,6 +7,8 @@ namespace Soverance.Certifactory.Pq;
 
 using System.Security.Cryptography.X509Certificates;
 using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.Nist;
+using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Pkcs;
@@ -45,7 +47,13 @@ public static class PfxExporter
         AsymmetricKeyParameter? altPrivateKey = null,
         IReadOnlyList<Org.BouncyCastle.X509.X509Certificate>? issuerChain = null)
     {
-        var store = new Pkcs12StoreBuilder().Build();
+        // PBES2 + AES-256-CBC (PBKDF2-HMAC-SHA256) for both the shrouded private keys and
+        // the certificate bags. BC's defaults are the legacy PKCS#12 PBEs (3DES keys, RC2-40
+        // certs) — obsolete, and unreadable by OpenSSL 3 without -legacy.
+        var store = new Pkcs12StoreBuilder()
+            .SetKeyAlgorithm(NistObjectIdentifiers.IdAes256Cbc, PkcsObjectIdentifiers.IdHmacWithSha256)
+            .SetCertAlgorithm(NistObjectIdentifiers.IdAes256Cbc, PkcsObjectIdentifiers.IdHmacWithSha256)
+            .Build();
         var certEntry = new X509CertificateEntry(bcCert);
         store.SetCertificateEntry(friendlyName, certEntry);
 

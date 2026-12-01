@@ -26,7 +26,7 @@ Certifactory builds **two-tier** hierarchies: root → intermediate → leaf cer
 - **Path length 0.** The intermediate carries `basicConstraints: CA:TRUE, pathlen:0` (critical), so it can issue end-entity certificates but not further CAs. Asking an intermediate to sign another intermediate is refused.
 - **Issuer checks.** The issuing PFX must be a CA certificate; a leaf PFX is refused.
 - **Validity.** 10 years, never past the root's own expiry. More generally, no certificate Certifactory issues outlives its issuer.
-- **Extensions.** Key usage `keyCertSign` + `cRLSign` (critical), subject and authority key identifiers, and the same extended-key-usage set as a Certifactory root.
+- **Extensions.** Key usage `keyCertSign` + `cRLSign` (critical), subject and authority key identifiers, and the same extended-key-usage set as a Certifactory root. Windows treats a CA's EKUs as a limit on everything beneath it, so that set covers every EKU a Certifactory leaf can carry, including Microsoft Individual Code Signing for `codesign --authenticode`.
 - **Hybrid.** A `hybrid` intermediate must be signed by a `hybrid` root (both keys sign), and leaves under it may be `hybrid` too.
 - **Mixed algorithms are fine.** e.g. an `ml-dsa-87` root signing an `ml-dsa-65` intermediate. When the intermediate later issues leaves, it signs with its own key's algorithm.
 
@@ -35,6 +35,8 @@ Certifactory builds **two-tier** hierarchies: root → intermediate → leaf cer
 A TLS server must send its intermediate along with its own certificate; clients trust only the root. So when `server`, `smime` or `codesign` issue from an intermediate, the leaf's PFX also contains the **intermediate's certificate** after the leaf's. Self-signed roots are never bundled; installing a root is the relying party's trust decision. Leaves issued directly from a root are unchanged and contain only the leaf.
 
 The intermediate's own PFX contains only the intermediate (its issuer is the root).
+
+For Linux servers, [`export`](export.md) writes `<name>.fullchain.pem` (leaf + intermediate, in order) from a leaf's PFX — point nginx's `ssl_certificate` at it.
 
 ## Examples
 

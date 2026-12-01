@@ -8,6 +8,7 @@ namespace Soverance.Certifactory;
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -65,6 +66,55 @@ public class Cryptography
         System.IO.File.WriteAllBytes(publicCertExportPath, publicKey);
         System.IO.File.WriteAllBytes(publicExportPath, publicKey);
         System.IO.File.WriteAllBytes(privateExportPath, privateKey);
+
+        // <name>.fullchain.pem: the leaf followed by its issuing intermediate(s) — what
+        // nginx / HAProxy / most Linux TLS servers expect. Roots are never included.
+        string fullChainPem = string.Join("\n", BuildFullChain(certificatePfx, certificatePassword)
+            .Select(c => new X509Certificate2(c.GetEncoded()).ExportCertificatePem())) + "\n";
+        System.IO.File.WriteAllText(Path.Combine(exportPath, certificateName + ".fullchain.pem"), fullChainPem, Encoding.ASCII);
+    }
+
+    /// <summary>
+    /// Orders the certificates inside a PFX into a chain: the key entry's certificate
+    /// (the leaf), then each issuer found in the PFX, walking subject→issuer until a
+    /// self-signed root (excluded) or a missing link. Read via BouncyCastle so the key
+    /// algorithm doesn't matter.
+    /// </summary>
+    private static List<Org.BouncyCastle.X509.X509Certificate> BuildFullChain(string pfxPath, string password)
+    {
+        var store = new Org.BouncyCastle.Pkcs.Pkcs12StoreBuilder().Build();
+        using (var fs = File.OpenRead(pfxPath))
+            store.Load(fs, password.ToCharArray());
+
+        var all = new List<Org.BouncyCastle.X509.X509Certificate>();
+        Org.BouncyCastle.X509.X509Certificate? leaf = null;
+        foreach (string alias in store.Aliases)
+        {
+            if (store.IsKeyEntry(alias))
+            {
+                leaf ??= store.GetCertificate(alias).Certificate;
+                all.AddRange(store.GetCertificateChain(alias).Select(e => e.Certificate));
+            }
+            else if (store.GetCertificate(alias) is { } entry)
+            {
+                all.Add(entry.Certificate);
+            }
+        }
+        if (leaf is null)
+            throw new InvalidOperationException("PFX contains no private key entry.");
+
+        static bool SelfSigned(Org.BouncyCastle.X509.X509Certificate c) => c.SubjectDN.Equivalent(c.IssuerDN);
+
+        var chain = new List<Org.BouncyCastle.X509.X509Certificate> { leaf };
+        var current = leaf;
+        while (!SelfSigned(current))
+        {
+            var issuer = all.FirstOrDefault(c => c.SubjectDN.Equivalent(current.IssuerDN) && !c.Equals(current));
+            if (issuer is null || SelfSigned(issuer) || chain.Contains(issuer)) break;
+            chain.Add(issuer);
+            current = issuer;
+        }
+        return chain;
     }
 
     public static void generateSshKeyPair(string keyName, string comment, string exportPath)

@@ -4,7 +4,7 @@ A dotnet certificate generation command line utility.
 
 You can use this CLI tool to quickly create basic certificate infrastructure for your organization. Create your own private root certificate authority, and sign custom server certificates using your private CA. You can also generate user-specific S/MIME certificates, used for secure email and document signing.
 
-Generated certificates are exported as a password-protected PFX bundle, good for importing the certs into Windows certificate stores.
+Generated certificates are exported as a password-protected PFX bundle, good for importing the certs into Windows certificate stores. Both the private key and the certificates inside are encrypted with PBES2 / AES-256-CBC (PBKDF2-HMAC-SHA256); the legacy RC2 / 3DES PKCS#12 schemes are not used, so OpenSSL 3 reads the bundles without `-legacy`.
 
 You can then use this utility to export the PFX bundle into decrypted PEM encoded files, good for installing the certs on Linux operating systems.
 
@@ -147,7 +147,7 @@ certifactory export <certificatePfx> <certificatePassword> <exportDirectory>
 | `certificatePassword` | The password used to secure the PFX certificate bundle. |
 | `exportDirectory` | The directory where the resulting PEM files will be exported. |
 
-Exports `.cer`, `.crt.pem`, and `.key.pem` files for use on Linux systems.
+Exports `.cer`, `.crt.pem`, `.fullchain.pem` (certificate + issuing intermediate, in chain order, for nginx-style `ssl_certificate`), and `.key.pem` files for use on Linux systems. RSA keys only for now.
 
 [Full documentation](docs/export.md)
 

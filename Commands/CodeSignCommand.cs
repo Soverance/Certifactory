@@ -25,7 +25,7 @@ public static class CodeSignCommand
         };
         var authenticodeOpt = new Option<bool>("--authenticode")
         {
-            Description = "Add Microsoft code-signing OIDs (Individual Code Signing + Lifetime Signing) alongside the standard code-signing EKU.",
+            Description = "Add the Microsoft Individual Code Signing EKU (1.3.6.1.4.1.311.2.1.21) alongside the standard code-signing EKU. Lifetime Signing is deliberately NOT added: it would make Authenticode signatures expire with the certificate, defeating timestamping.",
         };
         var orgOpt = new Option<string?>("--org")
         {

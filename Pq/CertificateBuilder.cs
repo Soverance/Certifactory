@@ -127,6 +127,22 @@ public static class CertificateBuilder
         return desired < issuerNotAfter ? desired : issuerNotAfter;
     }
 
+    /// <summary>
+    /// EKU set carried by Certifactory CAs (root and intermediate). Windows treats a CA's
+    /// EKU extension as a constraint on every cert beneath it, so this must be a superset
+    /// of every EKU a Certifactory leaf can carry — including MS Individual Code Signing,
+    /// which `codesign --authenticode` puts on leaves.
+    /// </summary>
+    private static ExtendedKeyUsage CaExtendedKeyUsage() => new(new DerObjectIdentifier[]
+    {
+        KeyPurposeID.id_kp_serverAuth,
+        KeyPurposeID.id_kp_clientAuth,
+        KeyPurposeID.id_kp_codeSigning,
+        KeyPurposeID.id_kp_emailProtection,
+        new DerObjectIdentifier("1.3.6.1.4.1.311.10.3.12"),  // MS Document Signing (S/MIME leaves)
+        new DerObjectIdentifier("1.3.6.1.4.1.311.2.1.21"),   // MS Individual Code Signing (Authenticode leaves)
+    });
+
     private static AuthorityKeyIdentifier IssuerAki(IssuerInfo issuer) =>
         X509ExtensionUtilities.CreateAuthorityKeyIdentifier(
             SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(
@@ -228,15 +244,7 @@ public static class CertificateBuilder
                     new KeyUsage(KeyUsage.KeyCertSign | KeyUsage.CrlSign)));
                 list.Add((X509Extensions.SubjectKeyIdentifier, false,
                     X509ExtensionUtilities.CreateSubjectKeyIdentifier(subjectSpki)));
-                list.Add((X509Extensions.ExtendedKeyUsage, false,
-                    new ExtendedKeyUsage(new DerObjectIdentifier[]
-                    {
-                        KeyPurposeID.id_kp_serverAuth,
-                        KeyPurposeID.id_kp_clientAuth,
-                        KeyPurposeID.id_kp_codeSigning,
-                        KeyPurposeID.id_kp_emailProtection,
-                        new DerObjectIdentifier("1.3.6.1.4.1.311.10.3.12")
-                    })));
+                list.Add((X509Extensions.ExtendedKeyUsage, false, CaExtendedKeyUsage()));
                 break;
 
             case CertificatePurpose.IntermediateCa:
@@ -249,15 +257,7 @@ public static class CertificateBuilder
                     X509ExtensionUtilities.CreateSubjectKeyIdentifier(subjectSpki)));
                 list.Add((X509Extensions.AuthorityKeyIdentifier, false, IssuerAki(spec.Issuer!)));
                 // Same EKU set as the root, so the intermediate constrains its leaves exactly as the root does.
-                list.Add((X509Extensions.ExtendedKeyUsage, false,
-                    new ExtendedKeyUsage(new DerObjectIdentifier[]
-                    {
-                        KeyPurposeID.id_kp_serverAuth,
-                        KeyPurposeID.id_kp_clientAuth,
-                        KeyPurposeID.id_kp_codeSigning,
-                        KeyPurposeID.id_kp_emailProtection,
-                        new DerObjectIdentifier("1.3.6.1.4.1.311.10.3.12")
-                    })));
+                list.Add((X509Extensions.ExtendedKeyUsage, false, CaExtendedKeyUsage()));
                 break;
 
             case CertificatePurpose.Server:
