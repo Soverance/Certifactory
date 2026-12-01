@@ -56,6 +56,11 @@ public static class TlsCbomBuilder
                         Type = "cryptographic-asset",
                         BomRef = kexRef,
                         Name = k.DisplayName,
+                        // A hybrid group rests on two assumptions: one property per family
+                        // (CycloneDX explicitly permits duplicate property names).
+                        Properties = k.Families
+                            .Select(f => new Property { Name = AlgorithmFamily.PropertyName, Value = f })
+                            .ToList(),
                         CryptoProperties = new CryptoProperties
                         {
                             AssetType = "algorithm",

@@ -14,6 +14,7 @@ class Program
     {
         var root = new RootCommand("Soverance Studios - Certifactory certificate generation utility.");
         root.Add(CaCommand.Build());
+        root.Add(IntermediateCommand.Build());
         root.Add(ServerCommand.Build());
         root.Add(SmimeCommand.Build());
         root.Add(CodeSignCommand.Build());
@@ -29,11 +30,17 @@ class Program
 
         try
         {
-            return root.Parse(args).Invoke();
+            // Let exceptions reach the catch below so users get a one-line "Error: ..."
+            // (e.g. an issuer refused for a two-tier violation) instead of a stack trace.
+            return root.Parse(args).Invoke(new InvocationConfiguration { EnableDefaultExceptionHandler = false });
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine("Error: " + ex.Message);
+            // ArgumentException appends " (Parameter 'x')" to Message — noise for CLI users.
+            var message = ex is ArgumentException { ParamName: { } p } ae
+                ? ae.Message.Replace($" (Parameter '{p}')", "")
+                : ex.Message;
+            Console.Error.WriteLine("Error: " + message);
             return 1;
         }
     }

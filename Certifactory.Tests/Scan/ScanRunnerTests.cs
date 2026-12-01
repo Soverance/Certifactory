@@ -82,4 +82,72 @@ public class ScanRunnerTests
         result.Document.Components.Select(c => c.BomRef).Should().OnlyHaveUniqueItems();
         result.Warnings.Should().Contain(w => w.Contains("counted once"));
     }
+
+    [Fact]
+    public void Intermediate_bundled_in_a_leaf_pfx_and_in_its_own_pfx_is_one_owned_intermediate_ca()
+    {
+        var caDir = Directory.CreateTempSubdirectory().FullName;
+        var scanDir = Directory.CreateTempSubdirectory().FullName;
+
+        var rootSigner = SignerFactory.Create(KnownAlgorithms.Rsa4096);
+        rootSigner.GenerateKeyPair();
+        var (_, rootPfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.RootCa, "scan-root", "Pass", rootSigner, ServerIp: null, EmailAddress: null, Issuer: null));
+        var rootPath = Path.Combine(caDir, "root.pfx");
+        File.WriteAllBytes(rootPath, rootPfx);
+        var root = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(rootPath, "Pass");
+
+        var interSigner = SignerFactory.Create(KnownAlgorithms.Rsa4096);
+        interSigner.GenerateKeyPair();
+        var (_, interPfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.IntermediateCa, "scan-issuing", "Pass", interSigner, ServerIp: null, EmailAddress: null,
+            Issuer: new IssuerInfo(root, Soverance.Certifactory.Common.LoadCaSigner(root, rootPath, "Pass"))));
+        var interPath = Path.Combine(scanDir, "issuing.pfx");
+        File.WriteAllBytes(interPath, interPfx);
+        var inter = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(interPath, "Pass");
+
+        var leafSigner = SignerFactory.Create(KnownAlgorithms.Rsa4096);
+        leafSigner.GenerateKeyPair();
+        var (_, leafPfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.Server, "scan-leaf", "Pass", leafSigner, ServerIp: "10.0.0.1", EmailAddress: null,
+            Issuer: new IssuerInfo(inter, Soverance.Certifactory.Common.LoadCaSigner(inter, interPath, "Pass"))));
+        File.WriteAllBytes(Path.Combine(scanDir, "a-leaf.pfx"), leafPfx);   // read before issuing.pfx
+
+        var pwFile = Path.Combine(caDir, "pw.txt");
+        File.WriteAllText(pwFile, "Pass");
+        var result = ScanRunner.Run(
+            new ScanOptions(new[] { scanDir }, pwFile, IncludeSystemStores: false, OutputPath: null, Summary: false),
+            "HOST", "2026-12-01T00:00:00Z", "1.0.0");
+
+        var certs = result.Document.Components.Where(c => c.CryptoProperties?.AssetType == "certificate").ToList();
+        certs.Should().HaveCount(2);   // leaf + intermediate, deduped
+        var interComp = certs.Single(c => c.Name == "CN=scan-issuing");
+        string Prop(string n) => interComp.Properties!.Single(p => p.Name == n).Value;
+        Prop("certifactory:certificate:role").Should().Be("intermediate-ca");
+        Prop("certifactory:certificate:custody").Should().Be("owned-key");
+    }
+
+    [Theory]
+    [InlineData("a.crt", "b.pfx")]   // public copy read first (alphabetical) — the old first-wins bug
+    [InlineData("b.crt", "a.pfx")]   // keyed copy read first
+    public void Public_crt_beside_keyed_pfx_reports_owned_key_custody(string crtName, string pfxName)
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var signer = SignerFactory.Create(KnownAlgorithms.Rsa4096);
+        signer.GenerateKeyPair();
+        var (cert, pfxBytes) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.RootCa, "crt-and-pfx", "Pass", signer,
+            ServerIp: null, EmailAddress: null, Issuer: null));
+        File.WriteAllBytes(Path.Combine(dir, crtName), cert.RawData);
+        File.WriteAllBytes(Path.Combine(dir, pfxName), pfxBytes);
+        var pwFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "pw.txt");
+        File.WriteAllText(pwFile, "Pass");
+
+        var opts = new ScanOptions(new[] { dir }, PfxPasswordFile: pwFile, IncludeSystemStores: false, OutputPath: null, Summary: false);
+        var result = ScanRunner.Run(opts, "HOST", "2026-12-01T00:00:00Z", "1.0.0");
+
+        var certComp = result.Document.Components.Single(c => c.CryptoProperties?.AssetType == "certificate");
+        certComp.Properties!.Single(p => p.Name == "certifactory:certificate:custody").Value.Should().Be("owned-key");
+        result.Warnings.Should().Contain(w => w.Contains("counted once"));
+    }
 }

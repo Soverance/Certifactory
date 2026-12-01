@@ -38,13 +38,30 @@ public class RemediationPlannerTests
     }
 
     [Fact]
-    public void OwnedVulnerableCa_ReissuesMlDsa()
+    public void OwnedVulnerableIntermediateCa_ReissuesMlDsa65()
+    {
+        var intermediate = Rsa("CN=MyIssuing", ca: true, hasKey: true, validYears: 5, ku: CaSign(), thumb: "ica1")
+            with { IssuerName = "CN=MyRoot" };
+        var plan = Plan(intermediate);
+        var item = plan.All.Single();
+        Assert.Equal(RemediationAction.ReissuePqc, item.Action);
+        Assert.Equal(TargetAlgorithm.MlDsa65, item.Target);
+        Assert.Equal(1, plan.ControllableCount);
+
+        // Re-issued under its existing root via `intermediate` — NOT `ca`, which would mint a new root.
+        Assert.Equal(
+            "certifactory intermediate \"MyIssuing\" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm ml-dsa-65",
+            item.CommandHint);
+    }
+
+    [Fact]
+    public void OwnedVulnerableRootCa_ReissuesMlDsa87()
     {
         var plan = Plan(Rsa("CN=MyCA", ca: true, hasKey: true, validYears: 30, ku: CaSign(), thumb: "ca1"));
         var item = plan.All.Single();
         Assert.Equal(RemediationAction.ReissuePqc, item.Action);
-        Assert.Equal(TargetAlgorithm.MlDsa65, item.Target);
-        Assert.Contains("--algorithm ml-dsa-65", item.CommandHint);
+        Assert.Equal(TargetAlgorithm.MlDsa87, item.Target);
+        Assert.Contains("--algorithm ml-dsa-87", item.CommandHint);
         Assert.Contains("certifactory ca", item.CommandHint);
         Assert.Equal(1, plan.ControllableCount);
         // CN extraction: the hint uses the bare CN, not the raw "CN=MyCA" subject DN.

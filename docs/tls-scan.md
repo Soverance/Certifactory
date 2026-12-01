@@ -26,7 +26,7 @@ certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--
 |--------|-------------|
 | `--targets-file <file>` | Path to a file with one `host:port` target per line. Empty lines and lines starting with `#` (comments) are ignored. If neither `targets` nor `--targets-file` is provided, no error is raised — the command emits an empty CBOM (same behavior as the sibling `scan` command with no paths). |
 | `--output <file>` | Write the CBOM JSON to this file instead of stdout. If not provided, the CBOM is written to standard output. |
-| `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe key-exchange groups and signatures. |
+| `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe key-exchange groups and signatures, plus an **Algorithm families** block counting certificates / endpoints per hardness assumption (an endpoint counts toward its key-exchange group's families and its served leaf's; see [scan.md — Algorithm families](scan.md#algorithm-families)). |
 | `--timeout <seconds>` | Per-target handshake timeout in seconds (default: 10). If a target does not complete the TLS handshake within this time, it is recorded as unreachable and processing moves to the next target. |
 | `--concurrency <n>` | Maximum number of concurrent handshakes (default: 8). Controls parallelism when scanning multiple targets; increase for faster scans of many endpoints, decrease to reduce load. |
 

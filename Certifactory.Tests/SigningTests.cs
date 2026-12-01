@@ -199,6 +199,75 @@ public class SigningTests
     }
 
     [Fact]
+    public void MlDsaSigner_defaults_to_ml_dsa_65()
+    {
+        new MlDsaSigner().AlgorithmId.Should().Be(KnownAlgorithms.MlDsa65);
+    }
+
+    [Fact]
+    public void MlDsaSigner_rejects_non_ml_dsa_algorithm_id()
+    {
+        Action act = () => _ = new MlDsaSigner(KnownAlgorithms.SlhDsa256s);
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void MlDsa87Signer_factory_signs_and_verifies_with_ml_dsa_87_params()
+    {
+        var signer = new MlDsaSigner(KnownAlgorithms.MlDsa87);
+        signer.GenerateKeyPair();
+        signer.AlgorithmId.Should().Be(KnownAlgorithms.MlDsa87);
+
+        byte[] message = "certifactory ml-dsa-87 unit roundtrip"u8.ToArray();
+        var calc = signer.CreateSignatureFactory().CreateCalculator();
+        using (var stream = calc.Stream)
+        {
+            stream.Write(message, 0, message.Length);
+        }
+        byte[] sig = calc.GetResult().Collect();
+
+        // FIPS 204 Table 2: ML-DSA-87 signatures are 4,627 bytes (ML-DSA-65: 3,309).
+        sig.Length.Should().Be(4627);
+
+        // Independent BC verifier pinned to the ML-DSA-87 parameter set
+        var bcVerifier = new Org.BouncyCastle.Crypto.Signers.MLDsaSigner(
+            Org.BouncyCastle.Crypto.Parameters.MLDsaParameters.ml_dsa_87,
+            deterministic: false);
+        bcVerifier.Init(forSigning: false, signer.KeyPair.Public);
+        bcVerifier.BlockUpdate(message, 0, message.Length);
+        bcVerifier.VerifySignature(sig).Should().BeTrue();
+    }
+
+    [Fact]
+    public void SignerFactory_creates_ml_dsa_87_signer()
+    {
+        var signer = SignerFactory.Create(KnownAlgorithms.MlDsa87);
+        signer.Should().BeOfType<MlDsaSigner>();
+        signer.AlgorithmId.Should().Be(KnownAlgorithms.MlDsa87);
+    }
+
+    [Fact]
+    public void SignerFactory_SupportedAlgorithms_includes_ml_dsa_87()
+    {
+        SignerFactory.SupportedAlgorithms.Should().Contain(KnownAlgorithms.MlDsa87);
+    }
+
+    [Fact]
+    public void CreateForCertificate_returns_ml_dsa_87_signer_for_ML_DSA_87_cert()
+    {
+        var caSigner = SignerFactory.Create(KnownAlgorithms.MlDsa87);
+        caSigner.GenerateKeyPair();
+        var cert = CertificateBuilder.BuildCertificate(new CertificateSpec(
+            CertificatePurpose.RootCa, "test-mldsa87-detect", "Pass", caSigner,
+            ServerIp: null, EmailAddress: null, Issuer: null));
+
+        cert.SignatureAlgorithm.Value.Should().Be("2.16.840.1.101.3.4.3.19"); // id-ml-dsa-87
+        var detected = SignerFactory.CreateForCertificate(cert);
+        detected.Should().BeOfType<MlDsaSigner>();
+        detected.AlgorithmId.Should().Be(KnownAlgorithms.MlDsa87);
+    }
+
+    [Fact]
     public void CreateForCertificate_returns_RsaSigner_for_RSA_cert()
     {
         // build an RSA cert via CertificateBuilder, then re-detect via OID

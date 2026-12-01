@@ -27,7 +27,7 @@ certifactory scan [paths...] [--output <file>] [--pfx-password-file <file>] [--s
 | `--output <file>` | Write the CBOM JSON to this file instead of stdout. If not provided, the CBOM is written to standard output. |
 | `--pfx-password-file <file>` | Path to a file containing the password for encrypted PFX/P12 keystores. The file should contain only the password; any trailing newline is stripped. Without this option, encrypted PFX/P12 files are skipped with a warning. |
 | `--system-stores` | Also scan OS certificate stores. On Windows, scans the Personal (`My`), Trusted Root (`Root`), Intermediate/Certificate Authority (`CA`), and Trusted People (`TrustedPeople`) stores for both `CurrentUser` and `LocalMachine`. On non-Windows systems, scans the well-known PEM directories `/etc/ssl/certs` and `/etc/pki/tls/certs` when they exist. Unreadable or missing stores are skipped with a warning. |
-| `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe assets. |
+| `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe assets, plus per-family dependency counts (see [Algorithm families](#algorithm-families)). |
 
 ## Guarantees
 
@@ -106,6 +106,9 @@ Below is a truncated example CBOM from a scan of a single RSA-4096 self-signed c
       "type": "cryptographic-asset",
       "bom-ref": "alg:1.2.840.113549.1.1.11",
       "name": "RSA with SHA-256",
+      "properties": [
+        { "name": "certifactory:algorithm:family", "value": "integer-factorization" }
+      ],
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -119,6 +122,9 @@ Below is a truncated example CBOM from a scan of a single RSA-4096 self-signed c
       "type": "cryptographic-asset",
       "bom-ref": "alg:1.2.840.113549.1.1.1",
       "name": "RSA",
+      "properties": [
+        { "name": "certifactory:algorithm:family", "value": "integer-factorization" }
+      ],
       "cryptoProperties": {
         "assetType": "algorithm",
         "algorithmProperties": {
@@ -189,12 +195,48 @@ Post-quantum readiness
   [!]    1 quantum-vulnerable
   [~]    0 hybrid (transitional)
   [ok]   0 quantum-safe
+
+Algorithm families (certificates)
+  integer-factorization          1
 ```
 
 This table classifies each certificate and key:
 - **[!] quantum-vulnerable:** Classical algorithms (RSA, DSA, ECDSA) with no post-quantum alternative.
 - **[~] hybrid (transitional):** Certificates using hybrid signatures or hybrid key agreement (classical primary + PQ alternative).
 - **[ok] quantum-safe:** Pure post-quantum algorithms (ML-DSA, SLH-DSA) with no classical fallback.
+
+The **Algorithm families** block counts how many certificates depend on each hardness assumption (see below). A hybrid certificate counts once in each of its families. Families with no dependents are omitted.
+
+### Algorithm families
+
+Every algorithm component carries a `certifactory:algorithm:family` property naming the mathematical problem its security rests on:
+
+| Family | Algorithms |
+|---|---|
+| `integer-factorization` | RSA |
+| `elliptic-curve-discrete-log` | ECDSA, EC keys, X25519 / P-curve key exchange |
+| `finite-field-discrete-log` | FFDHE key exchange |
+| `module-lattice` | ML-DSA, ML-KEM |
+| `hash-based` | SLH-DSA |
+| `unknown` | Unrecognized OIDs / groups |
+
+The tag is **informational**: it does not change the readiness buckets or the `risk` score. Its job is crypto-agility — when cryptanalysis of one family advances, it answers "where in my inventory do I depend on that?" in one query. For example, every certificate that depends on a module lattice:
+
+```bash
+jq -r '
+  [.components[] | select(any(.properties[]?; .name == "certifactory:algorithm:family" and .value == "module-lattice")) | ."bom-ref"] as $lat
+  | (INDEX(.dependencies[]; .ref) | map_values(.dependsOn)) as $deps
+  | .components[] | select(.cryptoProperties.assetType == "certificate")
+  | ."bom-ref" as $c
+  | select(any($deps[$c][]?, ($deps[$deps[$c][]?][]?); IN($lat[])))
+  | .name' cbom.json
+```
+
+(A certificate depends on its signature algorithm directly and on its subject-key algorithm through its `key:` component, hence the two hops.)
+
+A hybrid key-exchange group (e.g. `X25519MLKEM768`, from `tls-scan`) rests on two assumptions, so it carries the property twice — once per family; CycloneDX explicitly permits duplicate property names.
+
+Families reserved for future classifier support: `ntru-lattice` (Falcon / FN-DSA — kept separate from module lattices), `unstructured-lattice` (FrodoKEM), `code-based` (HQC, Classic McEliece).
 
 ## Standards Compliance
 

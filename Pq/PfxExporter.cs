@@ -7,6 +7,8 @@ namespace Soverance.Certifactory.Pq;
 
 using System.Security.Cryptography.X509Certificates;
 using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.Nist;
+using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Pkcs;
@@ -22,6 +24,9 @@ public static class PfxExporter
     /// resulting bytes are written directly to disk by CLI handlers — this
     /// avoids round-tripping through .NET's X509Certificate2.Export, which
     /// can't re-serialize ML-DSA / SLH-DSA private keys.
+    ///
+    /// Pass <paramref name="issuerChain"/> to bundle issuer certs (never a self-signed
+    /// root) after the cert in the key entry's chain.
     ///
     /// For hybrid certs, pass <paramref name="altPrivateKey"/> to also store
     /// the alt private key under a "<friendlyName>-alt" alias. Without this,
@@ -39,19 +44,32 @@ public static class PfxExporter
         AsymmetricKeyParameter privateKey,
         string friendlyName,
         string password,
-        AsymmetricKeyParameter? altPrivateKey = null)
+        AsymmetricKeyParameter? altPrivateKey = null,
+        IReadOnlyList<Org.BouncyCastle.X509.X509Certificate>? issuerChain = null)
     {
-        var store = new Pkcs12StoreBuilder().Build();
+        // PBES2 + AES-256-CBC (PBKDF2-HMAC-SHA256) for both the shrouded private keys and
+        // the certificate bags. BC's defaults are the legacy PKCS#12 PBEs (3DES keys, RC2-40
+        // certs) — obsolete, and unreadable by OpenSSL 3 without -legacy.
+        var store = new Pkcs12StoreBuilder()
+            .SetKeyAlgorithm(NistObjectIdentifiers.IdAes256Cbc, PkcsObjectIdentifiers.IdHmacWithSha256)
+            .SetCertAlgorithm(NistObjectIdentifiers.IdAes256Cbc, PkcsObjectIdentifiers.IdHmacWithSha256)
+            .Build();
         var certEntry = new X509CertificateEntry(bcCert);
         store.SetCertificateEntry(friendlyName, certEntry);
-        store.SetKeyEntry(friendlyName, new AsymmetricKeyEntry(privateKey),
-            new[] { certEntry });
+
+        // The key entry's chain is the cert followed by any issuer certs to bundle
+        // (e.g. the intermediate for a leaf), so a server can present the full chain.
+        var chain = new[] { certEntry }
+            .Concat((issuerChain ?? Array.Empty<Org.BouncyCastle.X509.X509Certificate>())
+                .Select(c => new X509CertificateEntry(c)))
+            .ToArray();
+        store.SetKeyEntry(friendlyName, new AsymmetricKeyEntry(privateKey), chain);
 
         if (altPrivateKey is not null)
         {
             store.SetKeyEntry(friendlyName + "-alt",
                 new AsymmetricKeyEntry(altPrivateKey),
-                new[] { certEntry });
+                chain);
         }
 
         using var ms = new MemoryStream();
@@ -60,21 +78,40 @@ public static class PfxExporter
     }
 
     /// <summary>
-    /// Bundles a BC X509 cert + private key into a PFX byte array, then loads
-    /// it as a .NET X509Certificate2 (the type the rest of the app uses).
-    /// For hybrid certs, pass <paramref name="altPrivateKey"/> to also embed
-    /// the alt private key in the PKCS#12 store.
+    /// Loads the certificate of a PFX's (primary) key entry — the leaf, never a bundled
+    /// issuer — as a .NET <see cref="X509Certificate2"/> WITHOUT its private key.
+    ///
+    /// Certifactory performs every private-key operation through BouncyCastle
+    /// (<see cref="ExtractKeyPair(string, string)"/>), so the .NET object is only ever
+    /// used for its subject, thumbprint, extensions and validity. Not importing the key
+    /// keeps PQ keys out of the OS key stores entirely: on .NET 10, importing ML-DSA /
+    /// SLH-DSA keys into the Windows machine key set fails with "Access denied" for
+    /// non-admin users, and on other platforms depends on the OpenSSL version.
+    /// Throws if the password is wrong or the file is not a PFX with a key entry.
     /// </summary>
-    public static X509Certificate2 ToX509Certificate2(
-        Org.BouncyCastle.X509.X509Certificate bcCert,
-        AsymmetricKeyParameter privateKey,
-        string friendlyName,
-        string password,
-        AsymmetricKeyParameter? altPrivateKey = null)
+    public static X509Certificate2 LoadCertificate(string pfxPath, string password)
     {
-        byte[] bytes = ToPfxBytes(bcCert, privateKey, friendlyName, password, altPrivateKey);
-        return new X509Certificate2(bytes, password,
-            X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+        ArgumentNullException.ThrowIfNull(pfxPath);
+        return LoadCertificate(File.ReadAllBytes(pfxPath), password);
+    }
+
+    /// <summary>Bytes overload of <see cref="LoadCertificate(string, string)"/>.</summary>
+    public static X509Certificate2 LoadCertificate(byte[] pfxBytes, string password)
+    {
+        ArgumentNullException.ThrowIfNull(pfxBytes);
+        ArgumentNullException.ThrowIfNull(password);
+        var store = new Pkcs12StoreBuilder().Build();
+        using (var ms = new MemoryStream(pfxBytes))
+            store.Load(ms, password.ToCharArray());
+
+        foreach (string alias in store.Aliases)
+        {
+            if (store.IsKeyEntry(alias) && !alias.EndsWith("-alt"))
+                return X509CertificateLoader.LoadCertificate(store.GetCertificate(alias).Certificate.GetEncoded());
+        }
+        throw new InvalidOperationException(
+            "PFX contains no private key entry. " +
+            "Was the file generated without a private key, or is the password wrong?");
     }
 
     /// <summary>

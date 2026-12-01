@@ -13,10 +13,10 @@ certifactory smime <certificateName> <certificatePassword> <userEmail> <rootCA> 
 | `certificateName` | The certificate name. For ease of use, you should specify an email address, i.e. `"scott@soverance.com"`. |
 | `certificatePassword` | The password used to secure the resulting PFX certificate bundle. |
 | `userEmail` | The email address of the user account for which you wish to generate the certificate. |
-| `rootCA` | The absolute path of the root certificate authority PFX that will sign this certificate. |
+| `rootCA` | The absolute path of the issuing CA PFX that will sign this certificate: a root from `ca`, or an intermediate from `intermediate` (whose certificate is then bundled into this PFX so the full chain can be presented). |
 | `rootCAPassword` | The password used to secure the Root CA PFX file. |
 | `exportDirectory` | The file path to a directory where the resulting PFX file will be exported. The directory will be created if it does not exist. |
-| `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `slh-dsa-256s`, or `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm selection](#algorithm-selection) below. |
+| `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, or `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm selection](#algorithm-selection) below. |
 
 ## Details
 

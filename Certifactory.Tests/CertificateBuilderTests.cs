@@ -239,41 +239,77 @@ public class CertificateBuilderTests
         pfxBytes.Should().NotBeNullOrEmpty();
         cert.SignatureAlgorithm.Value.Should().Be("2.16.840.1.101.3.4.3.18");
 
-        // Round-trip the BC-produced bytes through a fresh X509Certificate2 — this
-        // confirms the PFX is well-formed and loadable by the .NET cert layer
-        // (the .NET layer can READ ML-DSA PFXs, just can't re-Export them).
-        using var reloaded = new X509Certificate2(pfxBytes, "Pass",
-            X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+        // Round-trip the BC-produced bytes back into an X509Certificate2 the way the
+        // CLI reloads a CA (public cert via BouncyCastle; keys are never imported
+        // into a .NET / OS key store).
+        using var reloaded = PfxExporter.LoadCertificate(pfxBytes, "Pass");
         reloaded.Thumbprint.Should().Be(cert.Thumbprint);
         reloaded.Subject.Should().Be("CN=test-mldsa-pfx-roundtrip");
     }
 
-    [Fact]
-    public void X509Certificate2_Export_throws_for_ML_DSA_certs()
+    // Certifactory never imports private keys into the .NET / OS key stores: all key
+    // operations go through BouncyCastle, and importing ML-DSA / SLH-DSA keys into the
+    // Windows machine key store is refused ("Access denied") for non-admin users on .NET 10.
+    // The returned certificate is for inspection only; the PFX bytes are the write path.
+    [Theory]
+    [InlineData(KnownAlgorithms.Rsa4096)]
+    [InlineData(KnownAlgorithms.MlDsa65)]
+    [InlineData(KnownAlgorithms.SlhDsa256s)]
+    [InlineData(KnownAlgorithms.Hybrid)]
+    public void BuildCertificate_returns_a_certificate_without_a_private_key(string algorithm)
     {
-        // Regression sentinel: this is the exact failure mode that motivated the
-        // BuildCertificateWithPfx + ToPfxBytes split. If a future .NET update adds
-        // ML-DSA support to StorePal.Export, this test will fail and we can
-        // simplify the API. Until then, the CLI MUST use BuildCertificateWithPfx
-        // for the write path — calling cert.Export(X509ContentType.Pfx, ...) on
-        // an ML-DSA cert throws CryptographicException.
-        var signer = SignerFactory.Create(KnownAlgorithms.MlDsa65);
+        var signer = SignerFactory.Create(algorithm);
         signer.GenerateKeyPair();
-        var cert = CertificateBuilder.BuildCertificate(new CertificateSpec(
-            CertificatePurpose.RootCa, "test-mldsa-export-throws", "Pass", signer,
+        var (cert, pfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.RootCa, "test-no-key-import", "Pass", signer,
             ServerIp: null, EmailAddress: null, Issuer: null));
 
-        Action act = () => cert.Export(X509ContentType.Pfx, "Pass");
-        act.Should().Throw<System.Security.Cryptography.CryptographicException>();
+        cert.HasPrivateKey.Should().BeFalse();
+        PfxExporter.ExtractKeyPair(pfx, "Pass").Private.Should().NotBeNull();   // the key lives in the PFX
     }
 
     [Fact]
-    public void ML_DSA_CA_roundtrips_through_PFX_and_can_sign_leaves()
+    public void PfxExporter_LoadCertificate_returns_the_key_entry_cert_without_its_key()
+    {
+        var rootSigner = SignerFactory.Create(KnownAlgorithms.MlDsa87);
+        rootSigner.GenerateKeyPair();
+        var (_, rootPfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.RootCa, "load-root", "Pass", rootSigner, ServerIp: null, EmailAddress: null, Issuer: null));
+        var root = PfxExporter.LoadCertificate(rootPfx, "Pass");
+        var rootIssuer = new IssuerInfo(root, SignerFactory.CreateForCertificate(root));
+        rootIssuer.Signer.LoadKeyPair(PfxExporter.ExtractKeyPair(rootPfx, "Pass"));
+
+        var interSigner = SignerFactory.Create(KnownAlgorithms.MlDsa65);
+        interSigner.GenerateKeyPair();
+        var (_, interPfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.IntermediateCa, "load-issuing", "Pass", interSigner, ServerIp: null, EmailAddress: null, Issuer: rootIssuer));
+        var inter = PfxExporter.LoadCertificate(interPfx, "Pass");
+        var interIssuer = new IssuerInfo(inter, SignerFactory.CreateForCertificate(inter));
+        interIssuer.Signer.LoadKeyPair(PfxExporter.ExtractKeyPair(interPfx, "Pass"));
+
+        var leafSigner = SignerFactory.Create(KnownAlgorithms.MlDsa65);
+        leafSigner.GenerateKeyPair();
+        var (_, leafPfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.Server, "load.example.com", "Pass", leafSigner, ServerIp: "10.0.0.1", EmailAddress: null, Issuer: interIssuer));
+
+        // The leaf PFX also bundles the intermediate; the loader must return the leaf.
+        var leaf = PfxExporter.LoadCertificate(leafPfx, "Pass");
+        leaf.Subject.Should().Be("CN=load.example.com");
+        leaf.HasPrivateKey.Should().BeFalse();
+
+        Action wrongPassword = () => PfxExporter.LoadCertificate(leafPfx, "nope");
+        wrongPassword.Should().Throw<Exception>();
+    }
+
+    [Theory]
+    [InlineData(KnownAlgorithms.MlDsa65, "2.16.840.1.101.3.4.3.18")] // id-ml-dsa-65
+    [InlineData(KnownAlgorithms.MlDsa87, "2.16.840.1.101.3.4.3.19")] // id-ml-dsa-87
+    public void ML_DSA_CA_roundtrips_through_PFX_and_can_sign_leaves(string caAlgorithm, string caSigOid)
     {
         // Build an ML-DSA CA, write its PFX to disk via the Task 4.4 pathway,
         // then reload via ExtractKeyPair and use the loaded keypair to sign
         // a leaf cert. This is the end-to-end roundtrip the CLI actually does.
-        var caSigner = SignerFactory.Create(KnownAlgorithms.MlDsa65);
+        var caSigner = SignerFactory.Create(caAlgorithm);
         caSigner.GenerateKeyPair();
         var (caCert, pfxBytes) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
             CertificatePurpose.RootCa, "roundtrip-ca", "Pass", caSigner,
@@ -285,12 +321,12 @@ public class CertificateBuilderTests
             File.WriteAllBytes(tempPath, pfxBytes);
 
             // Reload as the CLI would
-            using var reloaded = new X509Certificate2(tempPath, "Pass",
-                X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+            using var reloaded = PfxExporter.LoadCertificate(tempPath, "Pass");   // as the CLI does
 
             // Detect algorithm + extract keypair from disk (the path Task 4.5 fixed)
             var detectedSigner = SignerFactory.CreateForCertificate(reloaded);
             detectedSigner.Should().BeOfType<MlDsaSigner>();
+            detectedSigner.AlgorithmId.Should().Be(caAlgorithm);
             detectedSigner.LoadKeyPair(PfxExporter.ExtractKeyPair(tempPath, "Pass"));
 
             // Issue a leaf cert from the reloaded CA
@@ -304,6 +340,7 @@ public class CertificateBuilderTests
 
             leaf.Issuer.Should().Be("CN=roundtrip-ca");
             leaf.Subject.Should().Be("CN=leaf.example.com");
+            leaf.SignatureAlgorithm.Value.Should().Be(caSigOid); // signed with the CA's parameter set
 
             // Load-bearing: leaf's ML-DSA signature was actually computed with
             // the CA's reloaded private key — proves the round-trip preserves
@@ -438,8 +475,7 @@ public class CertificateBuilderTests
             File.WriteAllBytes(tempPath, pfxBytes);
 
             // Reload as the CLI would
-            using var reloaded = new X509Certificate2(tempPath, "Pass",
-                X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+            using var reloaded = PfxExporter.LoadCertificate(tempPath, "Pass");   // as the CLI does
 
             // Detect: should resolve to a HybridSigner via the alt-extension check
             var detectedSigner = SignerFactory.CreateForCertificate(reloaded);

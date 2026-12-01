@@ -26,7 +26,7 @@ public class TlsScanRunnerTests
         var (_, pfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
             CertificatePurpose.Server, "localhost", "Pass", Rsa(),
             ServerIp: "127.0.0.1", EmailAddress: null, Issuer: null));
-        using var serverCert = new X509Certificate2(pfx, "Pass",
+        using var serverCert = X509CertificateLoader.LoadPkcs12(pfx, "Pass",
             X509KeyStorageFlags.Exportable | X509KeyStorageFlags.MachineKeySet);
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -58,7 +58,7 @@ public class TlsScanRunnerTests
         var (_, pfx) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
             CertificatePurpose.Server, "localhost", "Pass", Rsa(),
             ServerIp: "127.0.0.1", EmailAddress: null, Issuer: null));
-        using var serverCert = new X509Certificate2(pfx, "Pass",
+        using var serverCert = X509CertificateLoader.LoadPkcs12(pfx, "Pass",
             X509KeyStorageFlags.Exportable | X509KeyStorageFlags.MachineKeySet);
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();

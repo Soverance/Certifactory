@@ -97,7 +97,8 @@ public static class RemediationPlanner
         return commandName switch
         {
             "ca" => $"certifactory ca \"{cn}\" <password> ./out --algorithm {algo}",
-            _    => $"certifactory server \"{cn}\" <password> <server-ip> <root-ca.pfx> <root-ca-pw> ./out --algorithm {algo}",
+            "intermediate" => $"certifactory intermediate \"{cn}\" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm {algo}",
+            _    => $"certifactory server \"{cn}\" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm {algo}",
         };
     }
 

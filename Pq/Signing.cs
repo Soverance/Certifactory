@@ -53,15 +53,37 @@ public sealed class RsaSigner : IPqSigner
         => new Asn1SignatureFactory("SHA256WITHRSA", KeyPair.Private, _random);
 }
 
+/// <summary>
+/// FIPS 204 ML-DSA signer for one parameter set: ML-DSA-65 (NIST category 3, the
+/// default) or ML-DSA-87 (category 5 — the highest; recommended for long-lived
+/// root CAs). ML-DSA-87 costs ~1.3 KB more per signature (4,627 vs 3,309 bytes)
+/// and ~0.6 KB more per public key (2,592 vs 1,952 bytes).
+/// </summary>
 public sealed class MlDsaSigner : IPqSigner
 {
     private const string AlreadyInitializedMessage =
         "GenerateKeyPair/LoadKeyPair must be called exactly once per instance.";
 
     private readonly SecureRandom _random = new();
+    private readonly MLDsaParameters _parameters;
+    private readonly string _bcSignatureName;
     private AsymmetricCipherKeyPair? _keyPair;
 
-    public string AlgorithmId => KnownAlgorithms.MlDsa65;
+    public MlDsaSigner() : this(KnownAlgorithms.MlDsa65) { }
+
+    public MlDsaSigner(string algorithmId)
+    {
+        (_parameters, _bcSignatureName) = algorithmId switch
+        {
+            KnownAlgorithms.MlDsa65 => (MLDsaParameters.ml_dsa_65, "ML-DSA-65"),
+            KnownAlgorithms.MlDsa87 => (MLDsaParameters.ml_dsa_87, "ML-DSA-87"),
+            _ => throw new ArgumentException(
+                $"Not an ML-DSA parameter set: '{algorithmId}'.", nameof(algorithmId))
+        };
+        AlgorithmId = algorithmId;
+    }
+
+    public string AlgorithmId { get; }
 
     public AsymmetricCipherKeyPair KeyPair
         => _keyPair ?? throw new InvalidOperationException(
@@ -73,7 +95,7 @@ public sealed class MlDsaSigner : IPqSigner
             throw new InvalidOperationException(AlreadyInitializedMessage);
 
         var gen = new MLDsaKeyPairGenerator();
-        gen.Init(new MLDsaKeyGenerationParameters(_random, MLDsaParameters.ml_dsa_65));
+        gen.Init(new MLDsaKeyGenerationParameters(_random, _parameters));
         _keyPair = gen.GenerateKeyPair();
     }
 
@@ -87,13 +109,14 @@ public sealed class MlDsaSigner : IPqSigner
 
     public ISignatureFactory CreateSignatureFactory()
     {
-        // BC 2.6.2 SignerUtilities recognizes the FIPS 204 name "ML-DSA-65"
-        // and dispatches to MLDsaSigner internally. The factory's AlgorithmDetails
-        // resolves to OID 2.16.840.1.101.3.4.3.18 in the cert's TBS.signature field.
+        // BC 2.6.2 SignerUtilities recognizes the FIPS 204 names "ML-DSA-65" /
+        // "ML-DSA-87" and dispatches to MLDsaSigner internally. The factory's
+        // AlgorithmDetails resolves to OID 2.16.840.1.101.3.4.3.18 (65) or .19 (87)
+        // in the cert's TBS.signature field.
         //
         // Note: ML-DSA in BC defaults to randomized (hedged) mode per FIPS 204.
         // Tests must verify by signature validation, not signature byte equality.
-        return new Asn1SignatureFactory("ML-DSA-65", KeyPair.Private, _random);
+        return new Asn1SignatureFactory(_bcSignatureName, KeyPair.Private, _random);
     }
 }
 
@@ -102,9 +125,10 @@ public sealed class MlDsaSigner : IPqSigner
 /// conservative security assumptions (no number-theoretic hardness — security
 /// reduces to SHA-2 collision resistance).
 ///
-/// Trade-offs: slow keygen (~1-3s) and slow signing (~100ms-1s), but small
-/// signatures (~7.8KB) compared to the SHA2-256f variant (~35KB). Conservative
-/// choice for root CAs that sign rarely and are stored long-term.
+/// Trade-offs: slow keygen (~1-3s) and slow signing (~100ms-1s), and large
+/// signatures: 29,792 bytes (FIPS 205 Table 2), vs 49,856 for SHA2-256f and
+/// 7,856 for SHA2-128s. Conservative choice where signatures are rare and the
+/// size is tolerable — every cert this key signs carries one.
 /// </summary>
 public sealed class SlhDsaSigner : IPqSigner
 {
@@ -212,7 +236,7 @@ public sealed class HybridSigner : IPqSigner
 public static class SignerFactory
 {
     private static readonly ImmutableArray<string> _supported =
-        ImmutableArray.Create(KnownAlgorithms.Rsa4096, KnownAlgorithms.MlDsa65, KnownAlgorithms.SlhDsa256s, KnownAlgorithms.Hybrid);
+        ImmutableArray.Create(KnownAlgorithms.Rsa4096, KnownAlgorithms.MlDsa65, KnownAlgorithms.MlDsa87, KnownAlgorithms.SlhDsa256s, KnownAlgorithms.Hybrid);
 
     public static IPqSigner Create(string algorithmId)
     {
@@ -221,7 +245,8 @@ public static class SignerFactory
         return algorithmId switch
         {
             KnownAlgorithms.Rsa4096 => new RsaSigner(),
-            KnownAlgorithms.MlDsa65 => new MlDsaSigner(),
+            KnownAlgorithms.MlDsa65 => new MlDsaSigner(KnownAlgorithms.MlDsa65),
+            KnownAlgorithms.MlDsa87 => new MlDsaSigner(KnownAlgorithms.MlDsa87),
             KnownAlgorithms.SlhDsa256s => new SlhDsaSigner(),
             KnownAlgorithms.Hybrid => new HybridSigner(new RsaSigner(), new MlDsaSigner()),
             _ => throw new ArgumentException(
@@ -246,41 +271,32 @@ public static class SignerFactory
     {
         ArgumentNullException.ThrowIfNull(cert);
 
-        bool isHybrid = cert.Extensions.Any(
+        // The signer must match the cert's OWN key(s). The cert's signature algorithm
+        // (and altSignatureAlgorithm) belong to whoever signed it — the issuer — so they
+        // only coincide with the subject key for self-signed roots. An ML-DSA-65
+        // intermediate signed by an ML-DSA-87 root must reload as an ML-DSA-65 signer.
+        var bcCert = DotNetUtilities.FromX509Certificate(cert);
+        var primary = CreateByOid(bcCert.SubjectPublicKeyInfo.Algorithm.Algorithm.Id);
+
+        var altSpkiExt = cert.Extensions.FirstOrDefault(
             e => e.Oid?.Value == HybridExtensions.SubjectAltPublicKeyInfoOid.Id);
-
-        if (isHybrid)
+        if (altSpkiExt is not null)
         {
-            var primary = CreateByOid(cert.SignatureAlgorithm.Value!);
-
-            var altAlgExt = cert.Extensions.First(
-                e => e.Oid?.Value == HybridExtensions.AltSignatureAlgorithmOid.Id);
-            var altAlgOid = ReadAlgorithmIdentifierOid(altAlgExt.RawData);
-            var alt = CreateByOid(altAlgOid);
-
-            return new HybridSigner(primary, alt);
+            // .NET's RawData is the extension's inner value (the SPKI SEQUENCE), unwrapped.
+            var altSpki = SubjectPublicKeyInfo.GetInstance(Asn1Object.FromByteArray(altSpkiExt.RawData));
+            return new HybridSigner(primary, CreateByOid(altSpki.Algorithm.Algorithm.Id));
         }
 
-        return CreateByOid(cert.SignatureAlgorithm.Value!);
+        return primary;
     }
 
     private static IPqSigner CreateByOid(string oid) => oid switch
     {
+        "1.2.840.113549.1.1.1"  => new RsaSigner(),         // rsaEncryption (subject key)
         "1.2.840.113549.1.1.11" => new RsaSigner(),         // sha256WithRSAEncryption
-        "2.16.840.1.101.3.4.3.18" => new MlDsaSigner(),     // id-ml-dsa-65
+        "2.16.840.1.101.3.4.3.18" => new MlDsaSigner(KnownAlgorithms.MlDsa65), // id-ml-dsa-65
+        "2.16.840.1.101.3.4.3.19" => new MlDsaSigner(KnownAlgorithms.MlDsa87), // id-ml-dsa-87
         "2.16.840.1.101.3.4.3.24" => new SlhDsaSigner(),    // id-slh-dsa-sha2-256s (NOT .20 — that's 128s)
         _ => throw new NotSupportedException($"Unknown algorithm OID: '{oid}'.")
     };
-
-    private static string ReadAlgorithmIdentifierOid(byte[] extensionRawValue)
-    {
-        // .NET's X509Extension.RawData returns the inner content (the
-        // AlgorithmIdentifier SEQUENCE) directly, no OCTET STRING wrap.
-        // Contrast with BC's bcCert.GetExtensionValue(oid), which returns
-        // the wrapping Asn1OctetString and requires .GetOctets() to unwrap
-        // (see HybridVerifier.VerifyAltSignature for the BC-side parsing).
-        var asn1 = Asn1Object.FromByteArray(extensionRawValue);
-        var algId = AlgorithmIdentifier.GetInstance(asn1);
-        return algId.Algorithm.Id;
-    }
 }

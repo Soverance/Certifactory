@@ -8,6 +8,7 @@ namespace Soverance.Certifactory;
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -26,7 +27,9 @@ public class Cryptography
     {
         try
         {
-            X509Certificate2 cert = new X509Certificate2(certificatePfx, certificatePassword, X509KeyStorageFlags.MachineKeySet);
+            // Loaded via BouncyCastle without importing the key, so this works for every
+            // key type (ML-DSA / SLH-DSA keys are refused by the Windows machine key store).
+            X509Certificate2 cert = Pq.PfxExporter.LoadCertificate(certificatePfx, certificatePassword);
             Console.WriteLine("Password is correct.");
             Console.WriteLine("Subject = " + cert.Subject);
             Console.WriteLine("Thumbprint = " + cert.Thumbprint);
@@ -35,36 +38,99 @@ public class Cryptography
             Console.WriteLine("Not After = " + cert.NotAfter);
             return true;
         }
-        catch (CryptographicException)
+        catch (Exception ex) when (ex is CryptographicException or IOException or InvalidOperationException)
         {
+            // BouncyCastle reports a wrong password / corrupt file as IOException (MAC invalid).
             Console.WriteLine("Password is incorrect, or the PFX file is invalid.");
             return false;
         }
     }
 
+    /// <summary>
+    /// Exports a PFX as PEM files for Linux: the certificate (.cer and .crt.pem), the full
+    /// chain (.fullchain.pem), the private key (.key.pem) and, for hybrid certificates, the
+    /// post-quantum alt private key (.alt.key.pem). Works for every key type Certifactory
+    /// generates. The PFX is read with BouncyCastle, not .NET's X509Certificate2, which
+    /// cannot hand back ML-DSA / SLH-DSA private keys.
+    /// </summary>
     public static void exportCertificatePem(string certificatePfx, string certificatePassword, string exportPath)
     {
-        X509Certificate2 cert = new X509Certificate2(certificatePfx, certificatePassword, X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+        var chain = BuildFullChain(certificatePfx, certificatePassword);
+        var (primary, alt) = Pq.PfxExporter.ExtractHybridKeyPairs(certificatePfx, certificatePassword);
 
-        string publicKeyString = cert.ExportCertificatePem();
-        RSA privateKeyRSA = cert.GetRSAPrivateKey()!;
-        string privateKeyString = privateKeyRSA.ExportRSAPrivateKeyPem();
+        string certificateName = Path.GetFileNameWithoutExtension(certificatePfx);
+        string certificatePem = Pem("CERTIFICATE", chain[0].GetEncoded());
 
-        byte[] publicKey = Encoding.ASCII.GetBytes(publicKeyString);
-        byte[] privateKey = Encoding.ASCII.GetBytes(privateKeyString);
+        File.WriteAllText(Path.Combine(exportPath, certificateName + ".cer"), certificatePem, Encoding.ASCII);
+        File.WriteAllText(Path.Combine(exportPath, certificateName + ".crt.pem"), certificatePem, Encoding.ASCII);
+        File.WriteAllText(Path.Combine(exportPath, certificateName + ".key.pem"), PrivateKeyPem(primary.Private), Encoding.ASCII);
 
-        string certificateName = System.IO.Path.GetFileNameWithoutExtension(certificatePfx);
-        string publicCertName = certificateName + ".cer";
-        string publicKeyName = certificateName + ".crt.pem";
-        string privateKeyName = certificateName + ".key.pem";
+        // A hybrid PFX holds a second (post-quantum) private key under its "-alt" alias.
+        if (alt is not null)
+            File.WriteAllText(Path.Combine(exportPath, certificateName + ".alt.key.pem"), PrivateKeyPem(alt.Private), Encoding.ASCII);
 
-        string publicCertExportPath = Path.Combine(exportPath, publicCertName);
-        string publicExportPath = Path.Combine(exportPath, publicKeyName);
-        string privateExportPath = Path.Combine(exportPath, privateKeyName);
+        // <name>.fullchain.pem: the leaf followed by its issuing intermediate(s) — what
+        // nginx / HAProxy / most Linux TLS servers expect. Roots are never included.
+        string fullChainPem = string.Join("\n", chain.Select(c => Pem("CERTIFICATE", c.GetEncoded()))) + "\n";
+        File.WriteAllText(Path.Combine(exportPath, certificateName + ".fullchain.pem"), fullChainPem, Encoding.ASCII);
+    }
 
-        System.IO.File.WriteAllBytes(publicCertExportPath, publicKey);
-        System.IO.File.WriteAllBytes(publicExportPath, publicKey);
-        System.IO.File.WriteAllBytes(privateExportPath, privateKey);
+    private static string Pem(string label, byte[] der) => new string(PemEncoding.Write(label, der));
+
+    /// <summary>
+    /// RSA keys keep the PKCS#1 "RSA PRIVATE KEY" form `export` has always written.
+    /// Every other key type (ML-DSA, SLH-DSA, EC, ...) is written as PKCS#8 "PRIVATE KEY",
+    /// the standard container OpenSSL 3.5+ reads for post-quantum keys. Unencrypted, as before.
+    /// </summary>
+    private static string PrivateKeyPem(AsymmetricKeyParameter privateKey)
+    {
+        var info = Org.BouncyCastle.Pkcs.PrivateKeyInfoFactory.CreatePrivateKeyInfo(privateKey);
+        return privateKey is RsaPrivateCrtKeyParameters
+            ? Pem("RSA PRIVATE KEY", info.ParsePrivateKey().GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der))
+            : Pem("PRIVATE KEY", info.GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der));
+    }
+
+    /// <summary>
+    /// Orders the certificates inside a PFX into a chain: the key entry's certificate
+    /// (the leaf), then each issuer found in the PFX, walking subject→issuer until a
+    /// self-signed root (excluded) or a missing link. Read via BouncyCastle so the key
+    /// algorithm doesn't matter.
+    /// </summary>
+    private static List<Org.BouncyCastle.X509.X509Certificate> BuildFullChain(string pfxPath, string password)
+    {
+        var store = new Org.BouncyCastle.Pkcs.Pkcs12StoreBuilder().Build();
+        using (var fs = File.OpenRead(pfxPath))
+            store.Load(fs, password.ToCharArray());
+
+        var all = new List<Org.BouncyCastle.X509.X509Certificate>();
+        Org.BouncyCastle.X509.X509Certificate? leaf = null;
+        foreach (string alias in store.Aliases)
+        {
+            if (store.IsKeyEntry(alias))
+            {
+                leaf ??= store.GetCertificate(alias).Certificate;
+                all.AddRange(store.GetCertificateChain(alias).Select(e => e.Certificate));
+            }
+            else if (store.GetCertificate(alias) is { } entry)
+            {
+                all.Add(entry.Certificate);
+            }
+        }
+        if (leaf is null)
+            throw new InvalidOperationException("PFX contains no private key entry.");
+
+        static bool SelfSigned(Org.BouncyCastle.X509.X509Certificate c) => c.SubjectDN.Equivalent(c.IssuerDN);
+
+        var chain = new List<Org.BouncyCastle.X509.X509Certificate> { leaf };
+        var current = leaf;
+        while (!SelfSigned(current))
+        {
+            var issuer = all.FirstOrDefault(c => c.SubjectDN.Equivalent(current.IssuerDN) && !c.Equals(current));
+            if (issuer is null || SelfSigned(issuer) || chain.Contains(issuer)) break;
+            chain.Add(issuer);
+            current = issuer;
+        }
+        return chain;
     }
 
     public static void generateSshKeyPair(string keyName, string comment, string exportPath)

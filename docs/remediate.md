@@ -78,15 +78,21 @@ algorithm using a fixed, documented precedence (first match wins):
 
 | Precedence | Condition | Target |
 |---|---|---|
-| 1 | Role is `root-ca` or `intermediate-ca` | `ml-dsa-65` |
-| 2 | Non-CA, validity span ≥ **10 years**, and usage is `signature` | `slh-dsa-256s` |
-| 3 | Everything else (leaf / TLS endpoint, or shorter-lived / key-establishment) | `hybrid` |
+| 1 | Role is `root-ca` | `ml-dsa-87` |
+| 2 | Role is `intermediate-ca` | `ml-dsa-65` |
+| 3 | Non-CA, validity span ≥ **10 years**, and usage is `signature` | `slh-dsa-256s` |
+| 4 | Everything else (leaf / TLS endpoint, or shorter-lived / key-establishment) | `hybrid` |
 
 This is the single source of truth for the mapping; the same table is
 reproduced in [README.md, "Post-quantum remediation playbook"](../README.md#post-quantum-remediation-playbook)
 so it never drifts between the two documents. CA certificates get a
-pure PQ signature algorithm (`ml-dsa-65`) since they don't need classical
-interop with legacy peers the way a public-facing leaf does. Long-lived,
+pure PQ signature algorithm since they don't need classical interop with
+legacy peers the way a public-facing leaf does. Root CAs get the highest
+NIST category (`ml-dsa-87`, category 5): they live the longest (typically
+20+ years) and their compromise is total, so the extra ~1.3 KB per signature
+is cheap insurance against future cryptanalysis of module lattices.
+Intermediates are shorter-lived and rotated more often, so they stay on
+`ml-dsa-65` (category 3). Long-lived,
 signature-only certificates get `slh-dsa-256s` (stateless, conservative,
 appropriate for something that won't be reissued again soon). Everything
 else — the common case, especially TLS-facing leaves — gets `hybrid` for
@@ -95,9 +101,15 @@ maximum compatibility during the transition.
 Each recommendation comes with a copy-pasteable command hint, e.g.:
 
 ```
-certifactory server "example.com" <password> <server-ip> <root-ca.pfx> <root-ca-pw> ./out --algorithm hybrid
-certifactory ca "Example Root CA" <password> ./out --algorithm ml-dsa-65
+certifactory server "example.com" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm hybrid
+certifactory ca "Example Root CA" <password> ./out --algorithm ml-dsa-87
+certifactory intermediate "Example Issuing CA" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm ml-dsa-65
 ```
+
+An intermediate CA is re-issued with [`intermediate`](intermediate.md), signed
+by its existing root — not with `ca`, which would mint a brand-new root. A
+leaf's `<issuing-ca.pfx>` is whichever CA signed it: its root, or its
+intermediate.
 
 ## Arguments and Options
 
@@ -200,10 +212,10 @@ certifactory remediate --input cbom.json --quantum-year 2035 --data-shelf-life 1
 Remediation plan: 2 controllable · 1 vendor-dependent · 0 manual-review · 1 already safe  (4 assets)
 
 Controllable — fix these (worst first), top 2:
-   88.0  [F]  CN=Example Root CA   reissue → ml-dsa-65
-            certifactory ca "Example Root CA" <password> ./out --algorithm ml-dsa-65
+   88.0  [F]  CN=Example Root CA   reissue → ml-dsa-87
+            certifactory ca "Example Root CA" <password> ./out --algorithm ml-dsa-87
    25.5  [B]  CN=example.com   reissue → hybrid
-            certifactory server "example.com" <password> <server-ip> <root-ca.pfx> <root-ca-pw> ./out --algorithm hybrid
+            certifactory server "example.com" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm hybrid
 ```
 
 ## Roadmap

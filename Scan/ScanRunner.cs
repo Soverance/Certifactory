@@ -58,28 +58,12 @@ public static class ScanRunner
             .Select(l => CertificateInspector.Inspect(l.Cert, l.SourceDescription, l.HasPrivateKey))
             .ToList();
 
-        var deduped = new List<DiscoveredCertificate>();
-        var seen = new Dictionary<string, int>();
-        foreach (var d in discovered)
-        {
-            if (seen.TryGetValue(d.Sha256Thumbprint, out var count))
-            {
-                seen[d.Sha256Thumbprint] = count + 1;
-            }
-            else
-            {
-                seen[d.Sha256Thumbprint] = 1;
-                deduped.Add(d);
-            }
-        }
-        foreach (var d in deduped)
-        {
-            var n = seen[d.Sha256Thumbprint];
-            if (n > 1)
-                warnings.Add($"Certificate '{d.SubjectName}' was found at {n} locations; counted once.");
-        }
+        foreach (var group in discovered.GroupBy(d => d.Sha256Thumbprint).Where(g => g.Count() > 1))
+            warnings.Add($"Certificate '{group.First().SubjectName}' was found at {group.Count()} locations; counted once.");
 
-        var doc = CbomBuilder.Build(deduped, hostName, timestamp, toolVersion);
+        // Pass every copy through: CbomBuilder collapses duplicates itself and merges
+        // their custody (a public .crt beside the keyed .pfx must still read owned-key).
+        var doc = CbomBuilder.Build(discovered, hostName, timestamp, toolVersion);
         return new ScanResult { Document = doc, Warnings = warnings };
     }
 }

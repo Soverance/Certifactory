@@ -14,7 +14,7 @@ using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
 using Org.BouncyCastle.X509.Extension;
 
-public enum CertificatePurpose { RootCa, Server, Smime, CodeSigning }
+public enum CertificatePurpose { RootCa, Server, Smime, CodeSigning, IntermediateCa }
 
 public sealed record CertificateSpec(
     CertificatePurpose Purpose,
@@ -38,16 +38,9 @@ public static class CertificateBuilder
     /// <summary>
     /// Builds an X.509 certificate per <paramref name="spec"/>. Returns the
     /// .NET <see cref="X509Certificate2"/> for inspection (subject, extensions,
-    /// thumbprint, etc.) — used primarily by tests.
-    ///
-    /// <para>
-    /// <b>Do NOT call <see cref="X509Certificate2.Export(X509ContentType, string)"/>
-    /// on the result with <see cref="X509ContentType.Pfx"/></b> — for ML-DSA / SLH-DSA
-    /// certs, the .NET cert layer cannot re-serialize the private key and throws
-    /// <see cref="System.Security.Cryptography.CryptographicException"/>. CLI code
-    /// that needs to write the PFX to disk must use <see cref="BuildCertificateWithPfx"/>
-    /// instead, which exposes the BC-produced bytes directly.
-    /// </para>
+    /// thumbprint, etc.) — used primarily by tests. The returned certificate has
+    /// NO private key; CLI code that writes the PFX to disk must use
+    /// <see cref="BuildCertificateWithPfx"/>, which exposes the BC-produced bytes.
     /// </summary>
     public static X509Certificate2 BuildCertificate(CertificateSpec spec)
     {
@@ -57,12 +50,10 @@ public static class CertificateBuilder
 
     /// <summary>
     /// Builds an X.509 certificate per <paramref name="spec"/> and returns
-    /// both the loaded <see cref="X509Certificate2"/> (for inspection — e.g.
-    /// thumbprint) and the BC-produced PFX bytes (for direct write to disk).
-    /// CLI handlers must use this overload instead of calling
-    /// <see cref="X509Certificate2.Export(X509ContentType, string)"/> on the
-    /// returned cert, because .NET's StorePal cannot re-serialize ML-DSA /
-    /// SLH-DSA private keys.
+    /// both the <see cref="X509Certificate2"/> (public certificate only, for
+    /// inspection — e.g. thumbprint) and the BC-produced PFX bytes, which hold the
+    /// private key(s), for direct write to disk. Private keys are never imported
+    /// into a .NET / OS key store.
     /// </summary>
     public static (X509Certificate2 Certificate, byte[] PfxBytes) BuildCertificateWithPfx(CertificateSpec spec)
     {
@@ -95,11 +86,59 @@ public static class CertificateBuilder
         }
 
         byte[] pfxBytes = PfxExporter.ToPfxBytes(
-            bcCert, primaryKey, spec.CommonName, spec.Password, altKey);
-        var cert = new X509Certificate2(pfxBytes, spec.Password,
-            X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+            bcCert, primaryKey, spec.CommonName, spec.Password, altKey, BundledChain(spec));
+        // Public certificate only: the private key(s) live in pfxBytes and are never
+        // imported into a .NET / OS key store (see PfxExporter.LoadCertificate).
+        var cert = X509CertificateLoader.LoadCertificate(bcCert.GetEncoded());
         return (cert, pfxBytes);
     }
+
+    /// <summary>
+    /// Issuer certificates to bundle into the new PFX so a server can present the full
+    /// chain: the issuing CA when it is an intermediate. Self-signed roots are never
+    /// bundled — importing one is a trust decision the relying party makes on its own.
+    /// </summary>
+    private static IReadOnlyList<Org.BouncyCastle.X509.X509Certificate> BundledChain(CertificateSpec spec)
+    {
+        if (spec.Issuer is null) return Array.Empty<Org.BouncyCastle.X509.X509Certificate>();
+        var issuer = DotNetUtilities.FromX509Certificate(spec.Issuer.Certificate);
+        return issuer.SubjectDN.Equivalent(issuer.IssuerDN)
+            ? Array.Empty<Org.BouncyCastle.X509.X509Certificate>()
+            : new[] { issuer };
+    }
+
+    /// <summary>
+    /// Expiry for a new cert: the purpose's validity period, but never past the issuer's
+    /// own expiry (a cert that outlives its issuer fails validation once the issuer lapses).
+    /// </summary>
+    private static DateTime NotAfter(CertificateSpec spec)
+    {
+        var desired = DateTime.UtcNow.AddDays(GetValidityDays(spec.Purpose));
+        if (spec.Issuer is null) return desired;
+        var issuerNotAfter = spec.Issuer.Certificate.NotAfter.ToUniversalTime();
+        return desired < issuerNotAfter ? desired : issuerNotAfter;
+    }
+
+    /// <summary>
+    /// EKU set carried by Certifactory CAs (root and intermediate). Windows treats a CA's
+    /// EKU extension as a constraint on every cert beneath it, so this must be a superset
+    /// of every EKU a Certifactory leaf can carry — including MS Individual Code Signing,
+    /// which `codesign --authenticode` puts on leaves.
+    /// </summary>
+    private static ExtendedKeyUsage CaExtendedKeyUsage() => new(new DerObjectIdentifier[]
+    {
+        KeyPurposeID.id_kp_serverAuth,
+        KeyPurposeID.id_kp_clientAuth,
+        KeyPurposeID.id_kp_codeSigning,
+        KeyPurposeID.id_kp_emailProtection,
+        new DerObjectIdentifier("1.3.6.1.4.1.311.10.3.12"),  // MS Document Signing (S/MIME leaves)
+        new DerObjectIdentifier("1.3.6.1.4.1.311.2.1.21"),   // MS Individual Code Signing (Authenticode leaves)
+    });
+
+    private static AuthorityKeyIdentifier IssuerAki(IssuerInfo issuer) =>
+        X509ExtensionUtilities.CreateAuthorityKeyIdentifier(
+            SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(
+                DotNetUtilities.FromX509Certificate(issuer.Certificate).GetPublicKey()));
 
     private static Org.BouncyCastle.X509.X509Certificate BuildSinglePass(CertificateSpec spec)
     {
@@ -113,7 +152,7 @@ public static class CertificateBuilder
         gen.SetSubjectDN(subject);
         gen.SetIssuerDN(issuer);
         gen.SetNotBefore(DateTime.UtcNow.AddDays(-1));
-        gen.SetNotAfter(DateTime.UtcNow.AddDays(GetValidityDays(spec.Purpose)));
+        gen.SetNotAfter(NotAfter(spec));
         gen.SetPublicKey(spec.Signer.KeyPair.Public);
 
         foreach (var (oid, critical, value) in CollectExtensions(spec))
@@ -139,7 +178,7 @@ public static class CertificateBuilder
 
         // Determine the issuer's hybrid signer:
         //  - self-signed root CA: subject IS the issuer
-        //  - leaf cert: must be issued by a hybrid CA (so we have an alt signer too)
+        //  - leaf or intermediate: must be issued by a hybrid CA (so we have an alt signer too)
         HybridSigner issuerHybridSigner;
         if (spec.Issuer is null)
         {
@@ -152,8 +191,8 @@ public static class CertificateBuilder
         else
         {
             throw new InvalidOperationException(
-                "Hybrid leaf certificates require a hybrid issuer CA. " +
-                "Issue this leaf from a CA that was generated with --algorithm hybrid.");
+                "Hybrid certificates require a hybrid issuer CA. " +
+                "Issue this certificate from a CA that was generated with --algorithm hybrid.");
         }
 
         var exts = CollectExtensions(spec);
@@ -167,7 +206,7 @@ public static class CertificateBuilder
             issuer: issuer,
             serial: serial,
             notBefore: DateTime.UtcNow.AddDays(-1),
-            notAfter: DateTime.UtcNow.AddDays(GetValidityDays(spec.Purpose)),
+            notAfter: NotAfter(spec),
             normalExtensions: exts);
     }
 
@@ -197,15 +236,20 @@ public static class CertificateBuilder
                     new KeyUsage(KeyUsage.KeyCertSign | KeyUsage.CrlSign)));
                 list.Add((X509Extensions.SubjectKeyIdentifier, false,
                     X509ExtensionUtilities.CreateSubjectKeyIdentifier(subjectSpki)));
-                list.Add((X509Extensions.ExtendedKeyUsage, false,
-                    new ExtendedKeyUsage(new DerObjectIdentifier[]
-                    {
-                        KeyPurposeID.id_kp_serverAuth,
-                        KeyPurposeID.id_kp_clientAuth,
-                        KeyPurposeID.id_kp_codeSigning,
-                        KeyPurposeID.id_kp_emailProtection,
-                        new DerObjectIdentifier("1.3.6.1.4.1.311.10.3.12")
-                    })));
+                list.Add((X509Extensions.ExtendedKeyUsage, false, CaExtendedKeyUsage()));
+                break;
+
+            case CertificatePurpose.IntermediateCa:
+                // pathLenConstraint 0: may issue end-entity certs only (two-tier hierarchy).
+                list.Add((X509Extensions.BasicConstraints, true,
+                    new BasicConstraints(0)));
+                list.Add((X509Extensions.KeyUsage, true,
+                    new KeyUsage(KeyUsage.KeyCertSign | KeyUsage.CrlSign)));
+                list.Add((X509Extensions.SubjectKeyIdentifier, false,
+                    X509ExtensionUtilities.CreateSubjectKeyIdentifier(subjectSpki)));
+                list.Add((X509Extensions.AuthorityKeyIdentifier, false, IssuerAki(spec.Issuer!)));
+                // Same EKU set as the root, so the intermediate constrains its leaves exactly as the root does.
+                list.Add((X509Extensions.ExtendedKeyUsage, false, CaExtendedKeyUsage()));
                 break;
 
             case CertificatePurpose.Server:
@@ -303,6 +347,7 @@ public static class CertificateBuilder
     private static X509Name BuildSubject(CertificateSpec spec) => spec.Purpose switch
     {
         CertificatePurpose.RootCa => new X509Name($"CN={spec.CommonName}"),
+        CertificatePurpose.IntermediateCa => new X509Name($"CN={spec.CommonName}"),
         CertificatePurpose.Server => new X509Name($"CN={spec.CommonName}"),
         CertificatePurpose.Smime  => new X509Name(
             $"CN={spec.CommonName},C=US,ST=Georgia,L=Atlanta,O=Soverance Studios,OU=Information"),
@@ -325,6 +370,7 @@ public static class CertificateBuilder
     private static int GetValidityDays(CertificatePurpose purpose) => purpose switch
     {
         CertificatePurpose.RootCa => 7300,  // 20 years
+        CertificatePurpose.IntermediateCa => 3650,  // 10 years (clamped to the root's expiry)
         CertificatePurpose.Server => 396,   // iOS limit
         CertificatePurpose.Smime  => 3650,  // 10 years
         CertificatePurpose.CodeSigning => 1095, // 3 years
@@ -337,6 +383,23 @@ public static class CertificateBuilder
         {
             throw new ArgumentException(
                 "S/MIME certificates require an email address.", nameof(spec));
+        }
+
+        if (spec.Purpose == CertificatePurpose.IntermediateCa)
+        {
+            if (spec.Issuer is null)
+                throw new ArgumentException(
+                    "Intermediate CA certificates require an issuing CA.", nameof(spec));
+
+            var constraints = spec.Issuer.Certificate.Extensions
+                .OfType<X509BasicConstraintsExtension>().SingleOrDefault();
+            if (constraints is null || !constraints.CertificateAuthority)
+                throw new ArgumentException(
+                    $"Issuer '{spec.Issuer.Certificate.Subject}' is not a CA certificate.", nameof(spec));
+            if (constraints.HasPathLengthConstraint && constraints.PathLengthConstraint == 0)
+                throw new ArgumentException(
+                    $"Issuer '{spec.Issuer.Certificate.Subject}' has path length 0 and cannot issue another CA. " +
+                    "Certifactory supports two-tier hierarchies: issue intermediates from a root CA.", nameof(spec));
         }
     }
 }

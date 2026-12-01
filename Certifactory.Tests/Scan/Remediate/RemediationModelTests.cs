@@ -12,6 +12,7 @@ public class RemediationModelTests
 {
     [Theory]
     [InlineData(TargetAlgorithm.MlDsa65, "ml-dsa-65")]
+    [InlineData(TargetAlgorithm.MlDsa87, "ml-dsa-87")]
     [InlineData(TargetAlgorithm.SlhDsa256s, "slh-dsa-256s")]
     [InlineData(TargetAlgorithm.Hybrid, "hybrid")]
     [InlineData(TargetAlgorithm.None, "")]
