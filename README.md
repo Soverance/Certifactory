@@ -147,7 +147,7 @@ certifactory export <certificatePfx> <certificatePassword> <exportDirectory>
 | `certificatePassword` | The password used to secure the PFX certificate bundle. |
 | `exportDirectory` | The directory where the resulting PEM files will be exported. |
 
-Exports `.cer`, `.crt.pem`, `.fullchain.pem` (certificate + issuing intermediate, in chain order, for nginx-style `ssl_certificate`), and `.key.pem` files for use on Linux systems. RSA keys only for now.
+Exports `.cer`, `.crt.pem`, `.fullchain.pem` (certificate + issuing intermediate, in chain order, for nginx-style `ssl_certificate`), and `.key.pem` files for use on Linux systems. Works for every algorithm Certifactory generates. RSA keys are written as PKCS#1 (same format as before); ML-DSA / SLH-DSA keys as PKCS#8. Hybrid certificates also get `.alt.key.pem`, the ML-DSA alt key.
 
 [Full documentation](docs/export.md)
 

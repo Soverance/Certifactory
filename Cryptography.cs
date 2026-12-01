@@ -43,35 +43,48 @@ public class Cryptography
         }
     }
 
+    /// <summary>
+    /// Exports a PFX as PEM files for Linux: the certificate (.cer and .crt.pem), the full
+    /// chain (.fullchain.pem), the private key (.key.pem) and, for hybrid certificates, the
+    /// post-quantum alt private key (.alt.key.pem). Works for every key type Certifactory
+    /// generates. The PFX is read with BouncyCastle, not .NET's X509Certificate2, which
+    /// cannot hand back ML-DSA / SLH-DSA private keys.
+    /// </summary>
     public static void exportCertificatePem(string certificatePfx, string certificatePassword, string exportPath)
     {
-        X509Certificate2 cert = new X509Certificate2(certificatePfx, certificatePassword, X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.Exportable);
+        var chain = BuildFullChain(certificatePfx, certificatePassword);
+        var (primary, alt) = Pq.PfxExporter.ExtractHybridKeyPairs(certificatePfx, certificatePassword);
 
-        string publicKeyString = cert.ExportCertificatePem();
-        RSA privateKeyRSA = cert.GetRSAPrivateKey()!;
-        string privateKeyString = privateKeyRSA.ExportRSAPrivateKeyPem();
+        string certificateName = Path.GetFileNameWithoutExtension(certificatePfx);
+        string certificatePem = Pem("CERTIFICATE", chain[0].GetEncoded());
 
-        byte[] publicKey = Encoding.ASCII.GetBytes(publicKeyString);
-        byte[] privateKey = Encoding.ASCII.GetBytes(privateKeyString);
+        File.WriteAllText(Path.Combine(exportPath, certificateName + ".cer"), certificatePem, Encoding.ASCII);
+        File.WriteAllText(Path.Combine(exportPath, certificateName + ".crt.pem"), certificatePem, Encoding.ASCII);
+        File.WriteAllText(Path.Combine(exportPath, certificateName + ".key.pem"), PrivateKeyPem(primary.Private), Encoding.ASCII);
 
-        string certificateName = System.IO.Path.GetFileNameWithoutExtension(certificatePfx);
-        string publicCertName = certificateName + ".cer";
-        string publicKeyName = certificateName + ".crt.pem";
-        string privateKeyName = certificateName + ".key.pem";
-
-        string publicCertExportPath = Path.Combine(exportPath, publicCertName);
-        string publicExportPath = Path.Combine(exportPath, publicKeyName);
-        string privateExportPath = Path.Combine(exportPath, privateKeyName);
-
-        System.IO.File.WriteAllBytes(publicCertExportPath, publicKey);
-        System.IO.File.WriteAllBytes(publicExportPath, publicKey);
-        System.IO.File.WriteAllBytes(privateExportPath, privateKey);
+        // A hybrid PFX holds a second (post-quantum) private key under its "-alt" alias.
+        if (alt is not null)
+            File.WriteAllText(Path.Combine(exportPath, certificateName + ".alt.key.pem"), PrivateKeyPem(alt.Private), Encoding.ASCII);
 
         // <name>.fullchain.pem: the leaf followed by its issuing intermediate(s) — what
         // nginx / HAProxy / most Linux TLS servers expect. Roots are never included.
-        string fullChainPem = string.Join("\n", BuildFullChain(certificatePfx, certificatePassword)
-            .Select(c => new X509Certificate2(c.GetEncoded()).ExportCertificatePem())) + "\n";
-        System.IO.File.WriteAllText(Path.Combine(exportPath, certificateName + ".fullchain.pem"), fullChainPem, Encoding.ASCII);
+        string fullChainPem = string.Join("\n", chain.Select(c => Pem("CERTIFICATE", c.GetEncoded()))) + "\n";
+        File.WriteAllText(Path.Combine(exportPath, certificateName + ".fullchain.pem"), fullChainPem, Encoding.ASCII);
+    }
+
+    private static string Pem(string label, byte[] der) => new string(PemEncoding.Write(label, der));
+
+    /// <summary>
+    /// RSA keys keep the PKCS#1 "RSA PRIVATE KEY" form `export` has always written.
+    /// Every other key type (ML-DSA, SLH-DSA, EC, ...) is written as PKCS#8 "PRIVATE KEY",
+    /// the standard container OpenSSL 3.5+ reads for post-quantum keys. Unencrypted, as before.
+    /// </summary>
+    private static string PrivateKeyPem(AsymmetricKeyParameter privateKey)
+    {
+        var info = Org.BouncyCastle.Pkcs.PrivateKeyInfoFactory.CreatePrivateKeyInfo(privateKey);
+        return privateKey is RsaPrivateCrtKeyParameters
+            ? Pem("RSA PRIVATE KEY", info.ParsePrivateKey().GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der))
+            : Pem("PRIVATE KEY", info.GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der));
     }
 
     /// <summary>
