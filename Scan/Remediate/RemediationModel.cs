@@ -47,4 +47,5 @@ public record RemediationPlan(
     IReadOnlyList<RemediationItem> All,
     RiskOptions Options,
     string Timestamp,
-    bool CustodyPresent);
+    bool CustodyPresent,
+    bool ObservedOverNetwork = false);       // input came from tls-scan (has protocol assets)

@@ -21,7 +21,10 @@ public record AssetRisk(
     double Score,                           // 0-100
     char Grade,                             // A-F
     FactorBreakdown Factors,
-    IReadOnlyList<string> Drivers);         // top 1-2 human-readable reasons
+    IReadOnlyList<string> Drivers,          // top 1-2 human-readable reasons
+    // The asset's readiness bucket. Carried separately from Factors.ReadinessFactor
+    // because a hybrid key exchange is still Hybrid while its factor is 0.
+    RiskReadiness Readiness = RiskReadiness.Unknown);
 
 /// <summary>Operator-supplied knobs. Mosca overrides are null unless both
 /// QuantumYear and DataShelfLife are supplied.</summary>

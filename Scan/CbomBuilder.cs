@@ -106,7 +106,10 @@ public static class CbomBuilder
             {
                 Type = "cryptographic-asset",
                 BomRef = keyRef,
-                Name = keyAlg.Name + " public key",
+                // id-ecPublicKey is already named "EC public key"; don't double the suffix.
+                Name = keyAlg.Name.EndsWith(" public key", StringComparison.Ordinal)
+                    ? keyAlg.Name
+                    : keyAlg.Name + " public key",
                 Properties = new List<Property>
                 {
                     new() { Name = "certifactory:key:usage", Value = KeyUsageStringFor(c.KeyUsages) }

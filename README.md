@@ -261,10 +261,10 @@ The emitted CBOM validates against the CycloneDX 1.6 schema and is consumable by
 <summary><strong>tls-scan</strong> — Probe TLS Endpoints and Emit a CycloneDX 1.6 CBOM</summary>
 
 ```
-certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--summary] [--timeout <seconds>] [--concurrency <n>]
+certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--summary] [--timeout <seconds>] [--concurrency <n>] [--connect-to <rule>...]
 ```
 
-Probes TLS endpoints over the network to inventory negotiated protocol parameters, certificate chains, and key-exchange groups. Emits a CycloneDX 1.6 (ECMA-424) Cryptographic Bill of Materials (CBOM) describing each asset and classifying it by post-quantum readiness. **Authorization required:** You must be authorized to scan the endpoints you specify. The tool makes outbound connections only to the named targets and never modifies the remote server.
+Probes TLS endpoints over the network to inventory negotiated protocol parameters, certificate chains, and key-exchange groups. Emits a CycloneDX 1.6 (ECMA-424) Cryptographic Bill of Materials (CBOM) describing each asset and classifying it by post-quantum readiness. **Authorization required:** You must be authorized to scan the endpoints you specify. The tool makes outbound connections only to the named targets (or the addresses `--connect-to` gives them) and never modifies the remote server.
 
 | Parameter | Description |
 |---|---|
@@ -274,6 +274,7 @@ Probes TLS endpoints over the network to inventory negotiated protocol parameter
 | `--summary` | (Optional) Print a post-quantum readiness summary table to stderr (stdout stays pure CBOM JSON), including how many certificates and endpoints depend on each [algorithm family](#algorithm-families). |
 | `--timeout` | (Optional) Per-target handshake timeout in seconds (default 10). |
 | `--concurrency` | (Optional) Maximum concurrent handshakes (default 8). |
+| `--connect-to` | (Optional, repeatable) `HOST:PORT:CONNECT_HOST:CONNECT_PORT`, as in curl: dial a different address for matching targets while still sending `HOST` as SNI. Use it to scan an origin server behind a CDN, e.g. through an ssh port-forward. Redirected endpoints get their own CBOM identity (`…@CONNECT_HOST:CONNECT_PORT`). |
 
 [Full documentation](docs/tls-scan.md)
 
@@ -387,10 +388,13 @@ Post-quantum readiness gates the score: no vulnerability, no risk.
 |---|---|
 | Vulnerable (RSA / ECDSA / DH) | 1.00 |
 | Unknown / unclassified | 0.85 |
-| Hybrid (transitional) | 0.35 |
-| Quantum-safe (ML-DSA / SLH-DSA) | 0.00 |
+| Hybrid certificate (transitional) | 0.35 |
+| Hybrid key exchange on a TLS endpoint (e.g. X25519MLKEM768) | 0.00 |
+| Quantum-safe (ML-DSA / SLH-DSA / ML-KEM) | 0.00 |
 
-A quantum-safe asset always scores **0** — the gate zeroes out anything already migrated, no matter how exposed it would otherwise be. For a **certificate** (which references both a signature algorithm and a subject-key algorithm), readiness is the **worst** (most vulnerable) of the two — pessimistic, matching the existing `scan`/`tls-scan` classification.
+A quantum-safe asset always scores **0** — the gate zeroes out anything already migrated, no matter how exposed it would otherwise be.
+
+**Why hybrid key exchange scores 0 but a hybrid certificate doesn't:** to decrypt recorded traffic from a hybrid key exchange, an attacker must break *both* the classical group and ML-KEM, so it is at least as strong against harvest-now-decrypt-later as pure ML-KEM, which already scores 0. Its readiness is still reported as hybrid, with the driver "hybrid key exchange (ML-KEM protects recorded traffic)", and `remediate` lists it as already hybrid. A hybrid *certificate* keeps 0.35 because a verifier may check only its classical signature, so its post-quantum half can be bypassed. For a **certificate** (which references both a signature algorithm and a subject-key algorithm), readiness is the **worst** (most vulnerable) of the two — pessimistic, matching the existing `scan`/`tls-scan` classification.
 
 #### `exposure` — the amplifier
 

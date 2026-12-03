@@ -61,6 +61,15 @@ public class CbomBuilderTests
     }
 
     [Fact]
+    public void Key_component_names_do_not_double_the_public_key_suffix()
+    {
+        var doc = CbomBuilder.Build(new[] { Rsa("rr"), Ecdsa("ee") }, "H", "2026-07-27T00:00:00Z", "1.0.0");
+
+        doc.Components.Single(c => c.BomRef == "key:rr").Name.Should().Be("RSA public key");
+        doc.Components.Single(c => c.BomRef == "key:ee").Name.Should().Be("EC public key");
+    }
+
+    [Fact]
     public void Deduplicates_shared_algorithm_components_across_certs()
     {
         var doc = CbomBuilder.Build(new[] { Rsa("aa"), Rsa("bb") }, "HOST", "2026-07-27T00:00:00Z", "1.0.0");

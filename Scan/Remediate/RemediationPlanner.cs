@@ -23,6 +23,10 @@ public static class RemediationPlanner
 
         bool custodyPresent = doc.Components.Any(c =>
             c.Properties?.Any(p => p.Name == "certifactory:certificate:custody") == true);
+        // A tls-scan CBOM: its certificates were served by endpoints, so custody
+        // can't be known from the scan at all (rather than merely missing).
+        bool observedOverNetwork = doc.Components.Any(c =>
+            c.CryptoProperties?.AssetType == "protocol");
 
         var items = assessment.Assets.Select(a => PlanOne(a, graph)).ToList();
 
@@ -40,12 +44,18 @@ public static class RemediationPlanner
             All: items,
             Options: options,
             Timestamp: assessment.Timestamp,
-            CustodyPresent: custodyPresent);
+            CustodyPresent: custodyPresent,
+            ObservedOverNetwork: observedOverNetwork);
     }
 
     private static RemediationItem PlanOne(AssetRisk asset, CbomGraph graph)
     {
-        double rf = asset.Factors.ReadinessFactor;   // 1.0 vuln, 0.85 unknown, 0.35 hybrid, 0.0 safe
+        // Hybrid by readiness, not by factor: a hybrid key exchange has factor 0
+        // but is still hybrid, not "nothing to do".
+        if (asset.Readiness == RiskReadiness.Hybrid)
+            return Item(asset, RemediationAction.AlreadyHybrid, TargetAlgorithm.None, null);
+
+        double rf = asset.Factors.ReadinessFactor;   // 1.0 vuln, 0.85 unknown, 0.35 hybrid cert, 0.0 safe
         if (rf <= 0.0)  return Item(asset, RemediationAction.None, TargetAlgorithm.None, null);
         if (rf < 0.85)  return Item(asset, RemediationAction.AlreadyHybrid, TargetAlgorithm.None, null);
 

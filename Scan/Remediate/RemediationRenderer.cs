@@ -18,6 +18,18 @@ public static class RemediationRenderer
         "are listed as manual-review (cannot tell which keys you hold). Re-run via " +
         "`certifactory scan` to populate custody.";
 
+    // tls-scan input: re-running tls-scan can never reveal custody, so point at
+    // the server's own files instead, and at the provider for managed certs.
+    private const string NetworkCustodyNote =
+        "Note: these certificates were observed over the network (tls-scan), so " +
+        "Certifactory cannot tell whether you hold their private keys; they are " +
+        "listed as manual-review. For endpoints you operate, run `certifactory scan` " +
+        "on the server's certificate files to see what you can reissue. Certificates " +
+        "issued and managed by a CDN or hosting provider can only be changed by that provider.";
+
+    private static string? NoteFor(RemediationPlan p) =>
+        p.CustodyPresent ? null : p.ObservedOverNetwork ? NetworkCustodyNote : CustodyNote;
+
     public static string Table(RemediationPlan p)
     {
         var sb = new StringBuilder();
@@ -26,7 +38,7 @@ public static class RemediationRenderer
                       $"{p.VendorDependentCount} vendor-dependent · " +
                       $"{p.ManualReviewCount} manual-review · " +
                       $"{p.AlreadySafeCount} already safe  ({p.TotalAssets} assets)");
-        if (!p.CustodyPresent) { sb.AppendLine(); sb.AppendLine(CustodyNote); }
+        if (NoteFor(p) is { } note) { sb.AppendLine(); sb.AppendLine(note); }
         sb.AppendLine();
 
         if (p.Controllable.Count == 0)
@@ -56,6 +68,7 @@ public static class RemediationRenderer
             alreadySafeCount = p.AlreadySafeCount,
             totalAssets = p.TotalAssets,
             custodyPresent = p.CustodyPresent,
+            observedOverNetwork = p.ObservedOverNetwork,
             timestamp = p.Timestamp,
             assets = p.All.Select(r => new
             {
@@ -80,7 +93,7 @@ public static class RemediationRenderer
         sb.AppendLine($"**{p.ControllableCount} controllable · {p.VendorDependentCount} vendor-dependent · " +
                       $"{p.ManualReviewCount} manual-review · {p.AlreadySafeCount} already safe**");
         sb.AppendLine();
-        if (!p.CustodyPresent) { sb.AppendLine($"> {CustodyNote}"); sb.AppendLine(); }
+        if (NoteFor(p) is { } note) { sb.AppendLine($"> {note}"); sb.AppendLine(); }
 
         sb.AppendLine("## Controllable — Reissue as PQC");
         sb.AppendLine();
