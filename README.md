@@ -261,10 +261,10 @@ The emitted CBOM validates against the CycloneDX 1.6 schema and is consumable by
 <summary><strong>tls-scan</strong> — Probe TLS Endpoints and Emit a CycloneDX 1.6 CBOM</summary>
 
 ```
-certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--summary] [--timeout <seconds>] [--concurrency <n>]
+certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--summary] [--timeout <seconds>] [--concurrency <n>] [--connect-to <rule>...]
 ```
 
-Probes TLS endpoints over the network to inventory negotiated protocol parameters, certificate chains, and key-exchange groups. Emits a CycloneDX 1.6 (ECMA-424) Cryptographic Bill of Materials (CBOM) describing each asset and classifying it by post-quantum readiness. **Authorization required:** You must be authorized to scan the endpoints you specify. The tool makes outbound connections only to the named targets and never modifies the remote server.
+Probes TLS endpoints over the network to inventory negotiated protocol parameters, certificate chains, and key-exchange groups. Emits a CycloneDX 1.6 (ECMA-424) Cryptographic Bill of Materials (CBOM) describing each asset and classifying it by post-quantum readiness. **Authorization required:** You must be authorized to scan the endpoints you specify. The tool makes outbound connections only to the named targets (or the addresses `--connect-to` gives them) and never modifies the remote server.
 
 | Parameter | Description |
 |---|---|
@@ -274,6 +274,7 @@ Probes TLS endpoints over the network to inventory negotiated protocol parameter
 | `--summary` | (Optional) Print a post-quantum readiness summary table to stderr (stdout stays pure CBOM JSON), including how many certificates and endpoints depend on each [algorithm family](#algorithm-families). |
 | `--timeout` | (Optional) Per-target handshake timeout in seconds (default 10). |
 | `--concurrency` | (Optional) Maximum concurrent handshakes (default 8). |
+| `--connect-to` | (Optional, repeatable) `HOST:PORT:CONNECT_HOST:CONNECT_PORT`, as in curl: dial a different address for matching targets while still sending `HOST` as SNI. Use it to scan an origin server behind a CDN, e.g. through an ssh port-forward. Redirected endpoints get their own CBOM identity (`…@CONNECT_HOST:CONNECT_PORT`). |
 
 [Full documentation](docs/tls-scan.md)
 

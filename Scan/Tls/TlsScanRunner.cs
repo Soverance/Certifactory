@@ -14,7 +14,8 @@ public record TlsScanOptions(
     string? OutputPath,
     bool Summary,
     int TimeoutSeconds,
-    int Concurrency);
+    int Concurrency,
+    IReadOnlyList<string>? ConnectTo = null);   // --connect-to rules (curl syntax)
 
 public sealed class TlsScanResult
 {
@@ -31,6 +32,10 @@ public static class TlsScanRunner
     {
         var warnings = new List<string>();
         var targets = new List<(string Host, int Port)>();
+
+        // A bad rule is a usage error, not a per-target warning: scanning on without
+        // it would probe the wrong address (e.g. the CDN instead of the origin).
+        var rules = (options.ConnectTo ?? Array.Empty<string>()).Select(ConnectToRule.Parse).ToList();
 
         var raw = new List<string>(options.Targets);
         if (options.TargetsFile is not null)
@@ -83,20 +88,27 @@ public static class TlsScanRunner
 
         Parallel.ForEach(targets, new ParallelOptions { MaxDegreeOfParallelism = maxDop }, t =>
         {
+            var dial = ConnectToRule.Resolve(rules, t.Host, t.Port);
             try
             {
-                results.Add(TlsProbe.Probe(t.Host, t.Port, timeout));
+                results.Add(TlsProbe.Probe(t.Host, t.Port, timeout, dial?.Host, dial?.Port));
             }
             catch (Exception ex)
             {
                 results.Add(new TlsEndpointResult(
                     t.Host, t.Port, false, null, null, null,
-                    Array.Empty<Org.BouncyCastle.X509.X509Certificate>(), ex.Message));
+                    Array.Empty<Org.BouncyCastle.X509.X509Certificate>(), ex.Message,
+                    dial is { } d ? ConnectToRule.Format(d.Host, d.Port) : null));
             }
         });
 
         foreach (var r in results.Where(r => !r.Succeeded))
-            warnings.Add($"{r.Host}:{r.Port}: {r.FailureReason}");
+            warnings.Add(r.ConnectTo is null
+                ? $"{r.Host}:{r.Port}: {r.FailureReason}"
+                : $"{r.Host}:{r.Port} (via {r.ConnectTo}): {r.FailureReason}");
+
+        if (rules.Count > 0 && !targets.Any(t => ConnectToRule.Resolve(rules, t.Host, t.Port) is not null))
+            warnings.Add("No --connect-to rule matched any target; every target was dialed directly.");
 
         var doc = TlsCbomBuilder.Build(results, hostName, timestamp, toolVersion);
         return new TlsScanResult { Document = doc, Warnings = warnings };

@@ -9,7 +9,7 @@ Unlike the `scan` command (which is fully offline and read-only over local files
 ## Command Syntax
 
 ```
-certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--summary] [--timeout <seconds>] [--concurrency <n>]
+certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--summary] [--timeout <seconds>] [--concurrency <n>] [--connect-to <rule>...]
 ```
 
 ## Arguments and Options
@@ -29,11 +29,12 @@ certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--
 | `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe key-exchange groups and signatures, plus an **Algorithm families** block counting certificates / endpoints per hardness assumption (an endpoint counts toward its key-exchange group's families and its served leaf's; see [scan.md — Algorithm families](scan.md#algorithm-families)). |
 | `--timeout <seconds>` | Per-target handshake timeout in seconds (default: 10). If a target does not complete the TLS handshake within this time, it is recorded as unreachable and processing moves to the next target. |
 | `--concurrency <n>` | Maximum number of concurrent handshakes (default: 8). Controls parallelism when scanning multiple targets; increase for faster scans of many endpoints, decrease to reduce load. |
+| `--connect-to <rule>` | `HOST:PORT:CONNECT_HOST:CONNECT_PORT`, same syntax and meaning as curl's `--connect-to`; repeatable. A target matching `HOST:PORT` is dialed at `CONNECT_HOST:CONNECT_PORT`, while the handshake still names `HOST` (SNI). An empty `HOST` or `PORT` matches any target; an empty `CONNECT_HOST` or `CONNECT_PORT` keeps the target's own. IPv6 addresses go in brackets (`[::1]`). The first matching rule wins. A malformed rule stops the run; rules that match no target produce a warning. See [Scanning an origin behind a CDN](#scanning-an-origin-behind-a-cdn---connect-to). |
 
 ## Network and Authorization Posture
 
 **Important:** `tls-scan` is **not offline**:
-- It makes outbound TCP connections to each target on the specified port.
+- It makes outbound TCP connections to each target on the specified port, or to the address a `--connect-to` rule gives it.
 - You **must be authorized** to scan those endpoints (explicit permission from the endpoint owner).
 - The tool is intended for authorized security testing and infrastructure inventory — not for scanning third-party endpoints without consent.
 
@@ -89,6 +90,27 @@ certifactory tls-scan --targets-file targets.txt --output cbom.json
 ```
 
 Reads targets from `targets.txt` (one `host:port` per line, comments prefixed with `#`), probes all endpoints concurrently (8 at a time by default), writes the CBOM to `cbom.json`.
+
+### Scanning an origin behind a CDN (`--connect-to`)
+
+Scanning `example.com:443` normally reaches whatever DNS points at: behind a CDN that is the CDN's edge, not your server. The connection from the CDN to your origin is a separate TLS session with its own key exchange and certificate, and an origin firewalled to the CDN's addresses can't be reached directly. `--connect-to` sends the probe somewhere else, for example an ssh port-forward to the origin, while the ClientHello still names `example.com`, so the origin selects the right site and certificate:
+
+```bash
+# Forward local 8443 to the origin's own port 443
+ssh -f -N -L 127.0.0.1:8443:127.0.0.1:443 admin@origin.internal
+
+# Every :443 target through the forward; each keeps its own SNI
+certifactory tls-scan example.com:443 api.example.com:443 \
+  --connect-to :443:127.0.0.1:8443 --summary --output origin-cbom.json
+```
+
+A redirected endpoint gets an identity of its own, so an edge scan and an origin scan of the same hostname never collide when CBOMs are merged or diffed:
+
+- bom-ref `protocol:tls:example.com:443@127.0.0.1:8443` (no `@…` part when not redirected)
+- name `TLS 1.3 @ example.com:443 via 127.0.0.1:8443`
+- property `certifactory:tls:connect-to` = `127.0.0.1:8443`
+
+Both TCP connections that a probe may make (see [How PQ Key-Exchange Detection Works](#how-pq-key-exchange-detection-works)) go to the redirected address. No certificate validation is done, so a certificate that only the CDN trusts (such as a CDN-issued origin certificate) is inventoried like any other.
 
 ### Scan with custom timeout and concurrency
 

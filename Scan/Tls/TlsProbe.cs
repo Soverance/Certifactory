@@ -34,11 +34,25 @@ public static class TlsProbe
     private const int HybridGroupId = 0x11EC;
     private const string HybridGroupName = "x25519mlkem768";
 
-    public static TlsEndpointResult Probe(string host, int port, TimeSpan timeout)
+    /// <summary>Probes <paramref name="host"/>:<paramref name="port"/>. With a connect
+    /// override (--connect-to), every TCP connection goes to connectHost:connectPort
+    /// instead, while SNI still names <paramref name="host"/>: the same handshake a
+    /// client of <paramref name="host"/> would make, delivered to a different address.</summary>
+    public static TlsEndpointResult Probe(
+        string host, int port, TimeSpan timeout, string? connectHost = null, int? connectPort = null)
+    {
+        bool redirected = connectHost is not null || connectPort is not null;
+        var dial = (Host: connectHost ?? host, Port: connectPort ?? port);
+        var result = ProbeCore(host, port, dial, timeout);
+        return redirected ? result with { ConnectTo = ConnectToRule.Format(dial.Host, dial.Port) } : result;
+    }
+
+    private static TlsEndpointResult ProbeCore(
+        string host, int port, (string Host, int Port) dial, TimeSpan timeout)
     {
         try
         {
-            var attempt1 = Attempt(host, port, timeout, offerHybridGroup: true, tls13Only: true);
+            var attempt1 = Attempt(host, dial, timeout, offerHybridGroup: true, tls13Only: true);
             if (attempt1.Completed)
             {
                 // BC cannot complete a negotiation for the hybrid group, so a
@@ -54,7 +68,7 @@ public static class TlsProbe
             {
                 try
                 {
-                    var attempt2 = Attempt(host, port, timeout, offerHybridGroup: false, tls13Only: false);
+                    var attempt2 = Attempt(host, dial, timeout, offerHybridGroup: false, tls13Only: false);
                     if (attempt2.Completed)
                     {
                         return BuildSuccess(host, port, attempt2.Client, kexGroupOverride: HybridGroupName);
@@ -80,7 +94,7 @@ public static class TlsProbe
             // attempt above) before reporting the endpoint as unreachable.
             try
             {
-                var classicalAttempt = Attempt(host, port, timeout, offerHybridGroup: false, tls13Only: false);
+                var classicalAttempt = Attempt(host, dial, timeout, offerHybridGroup: false, tls13Only: false);
                 if (classicalAttempt.Completed)
                 {
                     return BuildSuccess(host, port, classicalAttempt.Client, kexGroupOverride: null);
@@ -102,20 +116,23 @@ public static class TlsProbe
         }
     }
 
+    // sniHost names the server in the handshake; dial is where the TCP connection
+    // goes. They differ only under --connect-to.
     private static AttemptResult Attempt(
-        string host, int port, TimeSpan timeout, bool offerHybridGroup, bool tls13Only)
+        string sniHost, (string Host, int Port) dial, TimeSpan timeout, bool offerHybridGroup, bool tls13Only)
     {
         // ConnectAsync(...).Wait(timeout) does not cancel the underlying connect
         // attempt on timeout, just stops waiting for it — dispose the TcpClient
         // regardless so the socket doesn't leak.
         using var tcp = new TcpClient();
-        if (!tcp.ConnectAsync(host, port).Wait(timeout))
+        if (!tcp.ConnectAsync(dial.Host, dial.Port).Wait(timeout))
         {
-            throw new TimeoutException($"Connection to {host}:{port} timed out after {timeout}.");
+            throw new TimeoutException(
+                $"Connection to {ConnectToRule.Format(dial.Host, dial.Port)} timed out after {timeout}.");
         }
 
         var crypto = new BcTlsCrypto(new SecureRandom());
-        var client = new ProbeClient(crypto, host, offerHybridGroup, tls13Only);
+        var client = new ProbeClient(crypto, sniHost, offerHybridGroup, tls13Only);
         var protocol = new ProbeProtocol(tcp.GetStream(), client);
         try
         {

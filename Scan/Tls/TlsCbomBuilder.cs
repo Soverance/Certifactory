@@ -26,7 +26,7 @@ public static class TlsCbomBuilder
         // 1) Base doc from all served certs via the shipped pipeline — this yields
         // all cert:/key:/alg: components + deps + metadata, already deduped.
         var discovered = eps
-            .SelectMany(e => e.Chain.Select(c => CertificateInspector.Inspect(c, $"tls:{e.Host}:{e.Port}", hasPrivateKey: null)))
+            .SelectMany(e => e.Chain.Select(c => CertificateInspector.Inspect(c, Source(e), hasPrivateKey: null)))
             .ToList();
         var doc = CbomBuilder.Build(discovered, hostName, timestamp, toolVersion);
 
@@ -38,8 +38,12 @@ public static class TlsCbomBuilder
 
         foreach (var e in eps)
         {
-            var protoRef = $"protocol:tls:{e.Host}:{e.Port}";
-            var leaf = CertificateInspector.Inspect(e.Chain[0], $"tls:{e.Host}:{e.Port}", hasPrivateKey: null);
+            // Reached through --connect-to: a distinct identity, so an origin scan and an
+            // edge scan of the same hostname never collide when CBOMs are merged or diffed.
+            var protoRef = e.ConnectTo is null
+                ? $"protocol:tls:{e.Host}:{e.Port}"
+                : $"protocol:tls:{e.Host}:{e.Port}@{e.ConnectTo}";
+            var leaf = CertificateInspector.Inspect(e.Chain[0], Source(e), hasPrivateKey: null);
             var leafRef = "cert:" + leaf.Sha256Thumbprint;
 
             var dependsOn = new List<string>();
@@ -81,7 +85,12 @@ public static class TlsCbomBuilder
             {
                 Type = "cryptographic-asset",
                 BomRef = protoRef,
-                Name = $"TLS {e.TlsVersion} @ {e.Host}:{e.Port}",
+                Name = e.ConnectTo is null
+                    ? $"TLS {e.TlsVersion} @ {e.Host}:{e.Port}"
+                    : $"TLS {e.TlsVersion} @ {e.Host}:{e.Port} via {e.ConnectTo}",
+                Properties = e.ConnectTo is null
+                    ? null
+                    : new List<Property> { new() { Name = ConnectToPropertyName, Value = e.ConnectTo } },
                 CryptoProperties = new CryptoProperties
                 {
                     AssetType = "protocol",
@@ -100,4 +109,11 @@ public static class TlsCbomBuilder
 
         return doc;
     }
+
+    /// <summary>Property on a protocol asset recording the host:port actually dialed
+    /// when --connect-to redirected the probe.</summary>
+    public const string ConnectToPropertyName = "certifactory:tls:connect-to";
+
+    private static string Source(TlsEndpointResult e) =>
+        e.ConnectTo is null ? $"tls:{e.Host}:{e.Port}" : $"tls:{e.Host}:{e.Port}@{e.ConnectTo}";
 }

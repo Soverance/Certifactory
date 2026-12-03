@@ -20,9 +20,17 @@ public static class TlsScanCommand
         var summary = new Option<bool>("--summary") { Description = "Print a post-quantum readiness summary to stderr." };
         var timeout = new Option<int>("--timeout") { Description = "Per-target handshake timeout in seconds (default 10)." };
         var concurrency = new Option<int>("--concurrency") { Description = "Max concurrent handshakes (default 8)." };
+        var connectTo = new Option<string[]>("--connect-to")
+        {
+            Description = "HOST:PORT:CONNECT_HOST:CONNECT_PORT (curl syntax, repeatable). Dial CONNECT_HOST:CONNECT_PORT " +
+                          "for targets matching HOST:PORT while still sending HOST as SNI, e.g. to scan an origin behind " +
+                          "a CDN through an ssh port-forward. Empty HOST/PORT match any; empty CONNECT parts keep the target's.",
+            Arity = ArgumentArity.ZeroOrMore,
+            AllowMultipleArgumentsPerToken = false
+        };
 
-        var cmd = new Command("tls-scan", "Probe TLS endpoints and emit a CycloneDX 1.6 CBOM. Makes outbound connections only to the named targets — you must be authorized to scan them.");
-        cmd.Add(targetsArg); cmd.Add(targetsFile); cmd.Add(output); cmd.Add(summary); cmd.Add(timeout); cmd.Add(concurrency);
+        var cmd = new Command("tls-scan", "Probe TLS endpoints and emit a CycloneDX 1.6 CBOM. Makes outbound connections only to the named targets (or their --connect-to addresses) — you must be authorized to scan them.");
+        cmd.Add(targetsArg); cmd.Add(targetsFile); cmd.Add(output); cmd.Add(summary); cmd.Add(timeout); cmd.Add(concurrency); cmd.Add(connectTo);
 
         cmd.SetAction(parseResult =>
         {
@@ -32,7 +40,8 @@ public static class TlsScanCommand
                 OutputPath: parseResult.GetValue(output),
                 Summary: parseResult.GetValue(summary),
                 TimeoutSeconds: parseResult.GetValue(timeout),
-                Concurrency: parseResult.GetValue(concurrency));
+                Concurrency: parseResult.GetValue(concurrency),
+                ConnectTo: parseResult.GetValue(connectTo));
 
             var result = TlsScanRunner.Run(opts, Environment.MachineName,
                 DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"), Common.GetAssemblyVersion());
