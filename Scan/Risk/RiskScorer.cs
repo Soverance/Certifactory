@@ -93,23 +93,33 @@ public static class RiskScorer
             ? MoscaValidityFactor(options, now)
             : 1.0;
 
-        return Build(comp.BomRef, comp.Name, "protocol", readiness, "key-establishment", "tls-endpoint", validityF, null);
+        // A hybrid key exchange (e.g. X25519MLKEM768) gates to 0, like pure ML-KEM.
+        // Recorded traffic can only be decrypted by breaking BOTH components, so for
+        // harvest-now-decrypt-later it is at least as strong as ML-KEM alone, which
+        // already scores 0. (Hybrid certificates keep 0.35: a verifier may check only
+        // the classical signature, so the PQ half can be bypassed.)
+        double? readinessOverride = readiness == RiskReadiness.Hybrid ? 0.0 : null;
+
+        return Build(comp.BomRef, comp.Name, "protocol", readiness, "key-establishment", "tls-endpoint",
+            validityF, null, readinessOverride);
     }
 
     private static AssetRisk Build(
         string bomRef, string name, string assetType,
-        RiskReadiness readiness, string usage, string role, double validityF, int? keySize)
+        RiskReadiness readiness, string usage, string role, double validityF, int? keySize,
+        double? readinessFactorOverride = null)
     {
         double usageF = UsageFactor(usage);
         double roleF = RoleFactor(role);
         double strengthF = StrengthFactor(keySize);
         double exposure = 0.40 * usageF + 0.25 * roleF + 0.20 * validityF + 0.15 * strengthF;
-        double readinessF = ReadinessFactor(readiness);
+        double readinessF = readinessFactorOverride ?? ReadinessFactor(readiness);
         double score = Math.Clamp(100.0 * readinessF * exposure, 0, 100);
 
         var factors = new FactorBreakdown(usageF, roleF, validityF, strengthF, exposure, readinessF);
+        bool hybridKex = assetType == "protocol" && readiness == RiskReadiness.Hybrid;
         return new AssetRisk(bomRef, name, assetType, Math.Round(score, 1), RiskGrade.For(score),
-            factors, Drivers(readiness, usage, role, validityF));
+            factors, Drivers(readiness, usage, role, validityF, hybridKex), readiness);
     }
 
     private static double ReadinessFactor(RiskReadiness r) => r switch
@@ -168,8 +178,11 @@ public static class RiskScorer
         return Math.Clamp(horizon / yearsToQ, 0.15, 1.0);
     }
 
-    private static IReadOnlyList<string> Drivers(RiskReadiness r, string usage, string role, double validityF)
+    private static IReadOnlyList<string> Drivers(RiskReadiness r, string usage, string role, double validityF, bool hybridKex)
     {
+        // Not a risk driver: says why a hybrid key exchange scores 0.
+        if (hybridKex) return new[] { "hybrid key exchange (ML-KEM protects recorded traffic)" };
+
         var d = new List<string>();
         switch (r)
         {

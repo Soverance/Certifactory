@@ -387,10 +387,13 @@ Post-quantum readiness gates the score: no vulnerability, no risk.
 |---|---|
 | Vulnerable (RSA / ECDSA / DH) | 1.00 |
 | Unknown / unclassified | 0.85 |
-| Hybrid (transitional) | 0.35 |
-| Quantum-safe (ML-DSA / SLH-DSA) | 0.00 |
+| Hybrid certificate (transitional) | 0.35 |
+| Hybrid key exchange on a TLS endpoint (e.g. X25519MLKEM768) | 0.00 |
+| Quantum-safe (ML-DSA / SLH-DSA / ML-KEM) | 0.00 |
 
-A quantum-safe asset always scores **0** — the gate zeroes out anything already migrated, no matter how exposed it would otherwise be. For a **certificate** (which references both a signature algorithm and a subject-key algorithm), readiness is the **worst** (most vulnerable) of the two — pessimistic, matching the existing `scan`/`tls-scan` classification.
+A quantum-safe asset always scores **0** — the gate zeroes out anything already migrated, no matter how exposed it would otherwise be.
+
+**Why hybrid key exchange scores 0 but a hybrid certificate doesn't:** to decrypt recorded traffic from a hybrid key exchange, an attacker must break *both* the classical group and ML-KEM, so it is at least as strong against harvest-now-decrypt-later as pure ML-KEM, which already scores 0. Its readiness is still reported as hybrid, with the driver "hybrid key exchange (ML-KEM protects recorded traffic)", and `remediate` lists it as already hybrid. A hybrid *certificate* keeps 0.35 because a verifier may check only its classical signature, so its post-quantum half can be bypassed. For a **certificate** (which references both a signature algorithm and a subject-key algorithm), readiness is the **worst** (most vulnerable) of the two — pessimistic, matching the existing `scan`/`tls-scan` classification.
 
 #### `exposure` — the amplifier
 

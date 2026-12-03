@@ -143,7 +143,8 @@ gate. Use `risk --fail-over` for a CI gate on inventory risk.
 
 Prints the playbook headline (`Remediation plan: N controllable · N
 vendor-dependent · N manual-review · N already safe (N assets)`), a custody
-note if the input CBOM lacked custody enrichment, and the top `--top`
+note if the input CBOM lacked custody enrichment (a different one for
+`tls-scan` input; see below), and the top `--top`
 controllable assets worst first, each with its target algorithm and a
 copy-pasteable command hint.
 
@@ -165,7 +166,7 @@ with people who won't run the CLI themselves.
 
 ## Custody Degradation on Un-enriched CBOMs
 
-`scan`/`tls-scan` emit CBOMs enriched with a `certifactory:certificate:custody`
+`scan` emits CBOMs enriched with a `certifactory:certificate:custody`
 property (`owned-key` or `public-only`) recording — as a boolean fact only,
 **never the key itself** — whether the loader saw a private key for that
 certificate. `remediate` needs this to distinguish controllable assets from
@@ -176,9 +177,19 @@ enrichment) or a **third-party** CBOM that never had it, `remediate` still
 works — every otherwise-actionable asset degrades to **manual review**
 instead of being guessed at, because `remediate` cannot tell which keys you
 hold. Both the console output and the Markdown report print a one-line note
-when this happens. Re-run the scan with a current Certifactory `scan`/`tls-scan`
+when this happens. Re-run the scan with a current Certifactory `scan`
 to populate custody and unlock accurate controllable/vendor-dependent
 classification.
+
+A **`tls-scan`** CBOM never carries custody: its certificates were served by
+the endpoints, and a handshake can't show who holds the keys. Its
+certificates are therefore always manual review, and the note says so. It
+points you at `scan` on the server's own certificate files, for endpoints
+you operate, and at the provider for certificates a CDN or host issues and
+manages. In JSON output this case is flagged as `"observedOverNetwork": true`.
+TLS endpoints themselves are judged by their key exchange: a hybrid group
+such as `X25519MLKEM768` is **already safe** (already hybrid), a classical
+one is manual review.
 
 ## Example Invocation
 
