@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/certifactory-horizontal-dark.png">
+    <img src="docs/images/certifactory-horizontal.png" alt="Certifactory: post-quantum certificate generator and CBOM scanner" width="640">
+  </picture>
+</p>
+
 # Certifactory: Post-Quantum Certificate Generator and CBOM Scanner
 
 **Certifactory** is an open-source command-line tool for **post-quantum cryptography (PQC) migration**. It generates quantum-safe and hybrid **X.509 certificates**: **ML-DSA** (FIPS 204), **SLH-DSA** (FIPS 205), and dual-signature **RSA + ML-DSA hybrid** certificates for root CAs, intermediate CAs, TLS servers, S/MIME and code signing. It also finds the quantum-vulnerable cryptography you already depend on. It inventories certificates, keystores and TLS endpoints into a **CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)**, scores post-quantum risk, and prints the commands to reissue what you control.
