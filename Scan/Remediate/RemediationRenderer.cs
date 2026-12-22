@@ -27,18 +27,24 @@ public static class RemediationRenderer
         "on the server's certificate files to see what you can reissue. Certificates " +
         "issued and managed by a CDN or hosting provider can only be changed by that provider.";
 
-    private static string? NoteFor(RemediationPlan p) =>
-        p.CustodyPresent ? null : p.ObservedOverNetwork ? NetworkCustodyNote : CustodyNote;
+    private const string EmptyNote =
+        "Note: the input CBOM contains no certificates or TLS endpoints, so there is nothing to remediate.";
 
-    public static string Table(RemediationPlan p)
+    private static string? NoteFor(RemediationPlan p) =>
+        p.TotalAssets == 0 ? EmptyNote : p.CustodyPresent ? null : p.ObservedOverNetwork ? NetworkCustodyNote : CustodyNote;
+
+    /// <param name="ascii">Use ASCII separators, for output encodings that lack the others.</param>
+    public static string Table(RemediationPlan p, bool ascii = false)
     {
+        var (sep, dash, arrow) = ascii ? (",", "-", "->") : (" ·", "—", "→");
         var sb = new StringBuilder();
         sb.AppendLine();
-        sb.AppendLine($"Remediation plan: {p.ControllableCount} controllable · " +
-                      $"{p.VendorDependentCount} vendor-dependent · " +
-                      $"{p.ManualReviewCount} manual-review · " +
+        sb.AppendLine($"Remediation plan: {p.ControllableCount} controllable{sep} " +
+                      $"{p.VendorDependentCount} vendor-dependent{sep} " +
+                      $"{p.ManualReviewCount} manual-review{sep} " +
                       $"{p.AlreadySafeCount} already safe  ({p.TotalAssets} assets)");
         if (NoteFor(p) is { } note) { sb.AppendLine(); sb.AppendLine(note); }
+        if (p.TotalAssets == 0) return sb.ToString();
         sb.AppendLine();
 
         if (p.Controllable.Count == 0)
@@ -48,11 +54,11 @@ public static class RemediationRenderer
         }
 
         int n = Math.Min(p.Options.TopN, p.Controllable.Count);
-        sb.AppendLine($"Controllable — fix these (worst first), top {n}:");
+        sb.AppendLine($"Controllable {dash} fix these (worst first), top {n}:");
         for (int i = 0; i < n; i++)
         {
             var r = p.Controllable[i];
-            sb.AppendLine($"  {r.Score,5:0.0}  [{r.Grade}]  {r.Name}   reissue → {r.Target.ToAlgorithmId()}");
+            sb.AppendLine($"  {r.Score,5:0.0}  [{r.Grade}]  {r.Name}   reissue {arrow} {r.Target.ToAlgorithmId()}");
             sb.AppendLine($"            {r.CommandHint}");
         }
         return sb.ToString();

@@ -16,13 +16,22 @@ public static class RiskReportRenderer
         "Note: input CBOM lacked certifactory enrichment (cert role / key usage); " +
         "scores use conservative worst-case defaults.";
 
-    public static string Table(RiskAssessment a)
+    private const string EmptyNote =
+        "Note: the input CBOM contains no certificates or TLS endpoints, so there is nothing to score.";
+
+    private static string? NoteFor(RiskAssessment a) =>
+        a.Assets.Count == 0 ? EmptyNote : a.EnrichmentPresent ? null : EnrichmentNote;
+
+    /// <param name="ascii">Use ASCII separators, for output encodings that lack the others.</param>
+    public static string Table(RiskAssessment a, bool ascii = false)
     {
+        var dash = ascii ? "-" : "—";
         var sb = new StringBuilder();
         sb.AppendLine();
         sb.AppendLine($"Post-quantum risk: {a.InventoryScore:0.0}/100  Grade {a.Grade} ({RiskGrade.Label(a.Grade)})");
         sb.AppendLine($"  F {a.BandCounts['F']}  D {a.BandCounts['D']}  C {a.BandCounts['C']}  B {a.BandCounts['B']}  A {a.BandCounts['A']}   ({a.Assets.Count} assets)");
-        if (!a.EnrichmentPresent) { sb.AppendLine(); sb.AppendLine(EnrichmentNote); }
+        if (NoteFor(a) is { } note) { sb.AppendLine(); sb.AppendLine(note); }
+        if (a.Assets.Count == 0) return sb.ToString();
         sb.AppendLine();
 
         int n = Math.Min(a.Options.TopN, a.Assets.Count);
@@ -30,7 +39,7 @@ public static class RiskReportRenderer
         for (int i = 0; i < n; i++)
         {
             var r = a.Assets[i];
-            var drivers = r.Drivers.Count > 0 ? " — " + string.Join(", ", r.Drivers) : "";
+            var drivers = r.Drivers.Count > 0 ? $" {dash} " + string.Join(", ", r.Drivers) : "";
             sb.AppendLine($"  {r.Score,5:0.0}  [{r.Grade}]  {r.Name}{drivers}");
         }
         return sb.ToString();
@@ -76,7 +85,7 @@ public static class RiskReportRenderer
         sb.AppendLine($"**Grade {a.Grade} ({RiskGrade.Label(a.Grade)})** — inventory score **{a.InventoryScore:0.0}/100**  ");
         sb.AppendLine($"Assessed {a.Timestamp} · {a.Assets.Count} assets");
         sb.AppendLine();
-        if (!a.EnrichmentPresent) { sb.AppendLine($"> {EnrichmentNote}"); sb.AppendLine(); }
+        if (NoteFor(a) is { } note) { sb.AppendLine($"> {note}"); sb.AppendLine(); }
 
         sb.AppendLine("## Posture");
         sb.AppendLine();

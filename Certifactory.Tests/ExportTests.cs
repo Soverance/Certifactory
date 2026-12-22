@@ -165,6 +165,16 @@ public class ExportTests
         Cryptography.testPfxPassword(root.Path, "wrong").Should().BeFalse();
     }
 
+    [Fact]
+    public void Testpfx_exit_code_reports_the_result()
+    {
+        var root = WriteRoot(KnownAlgorithms.Rsa4096, "testpfx-exit");
+        var cmd = Soverance.Certifactory.Commands.MiscCommands.BuildTestPfxCommand();
+        cmd.Parse(new[] { root.Path, "Pass" }).Invoke().Should().Be(0);
+        cmd.Parse(new[] { root.Path, "wrong" }).Invoke().Should().Be(1);
+        cmd.Parse(new[] { root.Path + ".missing", "Pass" }).Invoke().Should().Be(1);
+    }
+
     private static List<X509Certificate2> PemCerts(string path)
     {
         var col = new X509Certificate2Collection();

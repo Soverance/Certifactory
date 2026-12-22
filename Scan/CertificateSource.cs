@@ -95,9 +95,23 @@ public static class CertificateSource
         {
             var entry = store.GetCertificate(alias);
             if (entry?.Certificate is not null)
-                result.Certificates.Add(new LoadedCertificate(
+                AddOncePerFile(result, new LoadedCertificate(
                     entry.Certificate, $"{path}#{alias}", store.IsKeyEntry(alias)));
         }
+    }
+
+    /// <summary>
+    /// Adds a certificate unless this file already yielded it. One file can hold the same
+    /// certificate more than once (a hybrid PFX stores it under both its primary and its
+    /// "-alt" key alias), which is still one location. A key on any copy counts.
+    /// </summary>
+    private static void AddOncePerFile(CertificateSourceResult result, LoadedCertificate loaded)
+    {
+        int i = result.Certificates.FindIndex(c => c.Cert.Equals(loaded.Cert));
+        if (i < 0)
+            result.Certificates.Add(loaded);
+        else if (loaded.HasPrivateKey && !result.Certificates[i].HasPrivateKey)
+            result.Certificates[i] = loaded;
     }
 
     private static void LoadDer(string path, CertificateSourceResult result)
@@ -120,7 +134,7 @@ public static class CertificateSource
             while ((obj = pem.ReadObject()) is not null)
             {
                 if (obj is BcX509 cert)
-                    result.Certificates.Add(new LoadedCertificate(cert, path, hasKey));
+                    AddOncePerFile(result, new LoadedCertificate(cert, path, hasKey));
             }
         }
         else

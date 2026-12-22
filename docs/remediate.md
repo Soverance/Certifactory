@@ -146,7 +146,12 @@ vendor-dependent · N manual-review · N already safe (N assets)`), a custody
 note if the input CBOM lacked custody enrichment (a different one for
 `tls-scan` input; see below), and the top `--top`
 controllable assets worst first, each with its target algorithm and a
-copy-pasteable command hint.
+copy-pasteable command hint. An empty CBOM gets a note saying there is
+nothing to remediate.
+
+When the output is piped or saved to a file on Windows, the table uses ASCII
+separators (`,` and `->`) unless the console code page is UTF-8, because the
+default code pages have no arrow character.
 
 ### `--format json`
 

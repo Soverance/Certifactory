@@ -151,6 +151,10 @@ Assessed 2026-07-28T12:00:00Z · 3 assets
 Score = `100 × readinessFactor × exposure`, where exposure weights HNDL usage (0.40), asset role (0.25), validity window (0.20), and key strength (0.15). See the Certifactory README, "Post-quantum risk scoring", for the full ruleset.
 ```
 
+## Empty CBOMs and Redirected Output
+
+An empty CBOM scores 0 and gets a note saying there is nothing to score. When the table is piped or saved to a file on Windows, it uses ASCII separators unless the console code page is UTF-8.
+
 ## Graceful Degradation on Un-enriched CBOMs
 
 `scan`/`tls-scan` emit CBOMs enriched with two Certifactory-specific properties that `risk` needs for full accuracy: `certifactory:certificate:role` (root-ca / intermediate-ca / leaf) and `certifactory:key:usage` (derived from the X.509 KeyUsage extension). If you score an **older** Certifactory CBOM (predating this enrichment) or a **third-party** CBOM that never had it, `risk` still works — it falls back to conservative, worst-case defaults rather than erroring or under-scoring. Both the console output and the Markdown report print a one-line note when this happens. Full details are in the README ruleset section linked below.

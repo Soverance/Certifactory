@@ -216,7 +216,7 @@ certifactory testpfx <certificatePfx> <certificatePassword>
 | `certificatePfx` | The absolute path to a password-protected PFX certificate bundle. |
 | `certificatePassword` | The password you wish to test against the PFX file. |
 
-Displays certificate details (subject, thumbprint, issuer, validity dates) if the password is correct, or an error message if incorrect.
+Displays certificate details (subject, thumbprint, issuer, validity dates) if the password is correct, or an error message and exit code `1` if incorrect.
 
 [Full documentation](docs/testpfx.md)
 

@@ -31,7 +31,8 @@ public static class MiscCommands
         {
             var pfx = parseResult.GetValue(pfxArg)!;
             var pwd = parseResult.GetValue(passwordArg)!;
-            Cryptography.testPfxPassword(pfx, pwd);
+            // Exit 1 on failure so scripts can branch on the result.
+            return Cryptography.testPfxPassword(pfx, pwd) ? 0 : 1;
         });
         return cmd;
     }

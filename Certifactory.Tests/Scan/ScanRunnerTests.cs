@@ -84,6 +84,28 @@ public class ScanRunnerTests
     }
 
     [Fact]
+    public void Hybrid_pfx_is_one_location_and_still_owned()
+    {
+        // A hybrid PFX holds its certificate under two key aliases (primary and "-alt").
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var signer = SignerFactory.Create(KnownAlgorithms.Hybrid);
+        signer.GenerateKeyPair();
+        var (_, pfxBytes) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
+            CertificatePurpose.RootCa, "hybrid-once", "Pass", signer,
+            ServerIp: null, EmailAddress: null, Issuer: null));
+        File.WriteAllBytes(Path.Combine(dir, "h.pfx"), pfxBytes);
+        var pwFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "pw.txt");
+        File.WriteAllText(pwFile, "Pass");
+
+        var opts = new ScanOptions(new[] { dir }, PfxPasswordFile: pwFile, IncludeSystemStores: false, OutputPath: null, Summary: false);
+        var result = ScanRunner.Run(opts, "HOST", "2026-07-27T00:00:00Z", "1.0.0");
+
+        result.Warnings.Should().BeEmpty();
+        var cert = result.Document.Components.Single(c => c.CryptoProperties?.AssetType == "certificate");
+        cert.Properties!.Single(p => p.Name == "certifactory:certificate:custody").Value.Should().Be("owned-key");
+    }
+
+    [Fact]
     public void Intermediate_bundled_in_a_leaf_pfx_and_in_its_own_pfx_is_one_owned_intermediate_ca()
     {
         var caDir = Directory.CreateTempSubdirectory().FullName;

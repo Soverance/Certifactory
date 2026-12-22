@@ -68,4 +68,23 @@ public class RiskReportRendererTests
         var md = RiskReportRenderer.Markdown(a);
         md.Should().Contain("enrichment");
     }
+
+    [Fact]
+    public void Empty_cbom_says_nothing_found_instead_of_missing_enrichment()
+    {
+        var a = Sample() with { Assets = System.Array.Empty<AssetRisk>(), EnrichmentPresent = false };
+        foreach (var text in new[] { RiskReportRenderer.Table(a), RiskReportRenderer.Markdown(a) })
+        {
+            text.Should().Contain("no certificates or TLS endpoints");
+            text.Should().NotContain("enrichment");
+        }
+    }
+
+    [Fact]
+    public void Ascii_table_has_no_characters_a_legacy_code_page_would_garble()
+    {
+        var text = RiskReportRenderer.Table(Sample(), ascii: true);
+        text.Should().MatchRegex(@"\A[\r\n -~]*\z");
+        text.Should().Contain("CN=root - quantum-vulnerable");
+    }
 }

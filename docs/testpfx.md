@@ -25,3 +25,10 @@ If the password is correct, certificate details will be displayed:
 - Not After (validity end date)
 
 If the password is incorrect or the PFX file is invalid, an error message will be displayed instead.
+
+## Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The password is correct. |
+| `1` | The password is incorrect, or the PFX file is missing or invalid. |

@@ -85,7 +85,7 @@ public static class RiskCommand
             var format = parseResult.GetValue(formatOption);
             Console.Write(format == "json"
                 ? RiskReportRenderer.Json(assessment)
-                : RiskReportRenderer.Table(assessment));
+                : RiskReportRenderer.Table(assessment, ConsoleText.AsciiOnly));
             Console.WriteLine();
 
             var reportPath = parseResult.GetValue(reportOption);

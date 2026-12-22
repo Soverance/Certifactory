@@ -42,6 +42,31 @@ public class RemediationRendererTests
     }
 
     [Fact]
+    public void EmptyCbom_SaysNothingFound_NotMissingCustody()
+    {
+        var plan = RemediationPlanner.Plan(
+            Soverance.Certifactory.Scan.CbomBuilder.Build(
+                System.Array.Empty<Soverance.Certifactory.Scan.DiscoveredCertificate>(), "H", "2026-01-01T00:00:00Z", "1.0.0"),
+            new RiskOptions(), new System.DateTime(2026, 1, 1, 0, 0, 0, System.DateTimeKind.Utc));
+
+        foreach (var text in new[] { RemediationRenderer.Table(plan), RemediationRenderer.Markdown(plan) })
+        {
+            Assert.Contains("no certificates or TLS endpoints", text);
+            Assert.DoesNotContain("custody", text);
+        }
+    }
+
+    [Fact]
+    public void Table_Ascii_HasNoCharactersALegacyCodePageWouldGarble()
+    {
+        var t = RemediationRenderer.Table(Sample(), ascii: true);
+        Assert.All(t, c => Assert.InRange(c, '\n', '~'));
+        Assert.Contains("1 controllable, 1 vendor-dependent, ", t);
+        Assert.Contains("reissue -> ml-dsa-65", t);
+        Assert.Contains("reissue → ml-dsa-65", RemediationRenderer.Table(Sample()));
+    }
+
+    [Fact]
     public void Json_IsMachineReadable()
     {
         var j = RemediationRenderer.Json(Sample());

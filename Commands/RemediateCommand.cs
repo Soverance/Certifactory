@@ -62,7 +62,7 @@ public static class RemediateCommand
             var format = parseResult.GetValue(formatOption);
             Console.Write(format == "json"
                 ? RemediationRenderer.Json(plan)
-                : RemediationRenderer.Table(plan));
+                : RemediationRenderer.Table(plan, ConsoleText.AsciiOnly));
             Console.WriteLine();
 
             var reportPath = parseResult.GetValue(reportOption);
