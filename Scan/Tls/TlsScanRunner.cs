@@ -21,6 +21,8 @@ public sealed class TlsScanResult
 {
     public required CbomDocument Document { get; init; }
     public List<string> Warnings { get; init; } = new();
+    /// <summary>How many endpoints were probed successfully.</summary>
+    public int ScannedCount { get; init; }
 }
 
 /// <summary>Orchestrates TLS endpoint probing: resolves targets, probes with bounded
@@ -86,7 +88,17 @@ public static class TlsScanRunner
         var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds <= 0 ? 10 : options.TimeoutSeconds);
         var maxDop = options.Concurrency <= 0 ? 8 : options.Concurrency;
 
-        Parallel.ForEach(targets, new ParallelOptions { MaxDegreeOfParallelism = maxDop }, t =>
+        // Dedicated threads: a probe blocks, and blocking the thread pool would delay the
+        // timers that enforce --timeout, which run on it.
+        var pending = new ConcurrentQueue<(string Host, int Port)>(targets);
+        var workers = Enumerable.Range(0, Math.Min(maxDop, targets.Count)).Select(_ => new Thread(() =>
+        {
+            while (pending.TryDequeue(out var t)) ProbeOne(t);
+        })).ToList();
+        workers.ForEach(w => w.Start());
+        workers.ForEach(w => w.Join());
+
+        void ProbeOne((string Host, int Port) t)
         {
             var dial = ConnectToRule.Resolve(rules, t.Host, t.Port);
             try
@@ -100,17 +112,17 @@ public static class TlsScanRunner
                     Array.Empty<Org.BouncyCastle.X509.X509Certificate>(), ex.Message,
                     dial is { } d ? ConnectToRule.Format(d.Host, d.Port) : null));
             }
-        });
+        }
 
-        foreach (var r in results.Where(r => !r.Succeeded))
+        foreach (var r in results.Where(r => (r.FailureReason ?? r.ChainUnavailableReason) is not null))
             warnings.Add(r.ConnectTo is null
-                ? $"{r.Host}:{r.Port}: {r.FailureReason}"
-                : $"{r.Host}:{r.Port} (via {r.ConnectTo}): {r.FailureReason}");
+                ? $"{r.Host}:{r.Port}: {r.FailureReason ?? r.ChainUnavailableReason}"
+                : $"{r.Host}:{r.Port} (via {r.ConnectTo}): {r.FailureReason ?? r.ChainUnavailableReason}");
 
         if (rules.Count > 0 && !targets.Any(t => ConnectToRule.Resolve(rules, t.Host, t.Port) is not null))
             warnings.Add("No --connect-to rule matched any target; every target was dialed directly.");
 
-        var doc = TlsCbomBuilder.Build(results, hostName, timestamp, toolVersion);
-        return new TlsScanResult { Document = doc, Warnings = warnings };
+        var doc = TlsCbomBuilder.Build(results, hostName, timestamp, toolVersion, warnings);
+        return new TlsScanResult { Document = doc, Warnings = warnings, ScannedCount = results.Count(r => r.Succeeded) };
     }
 }

@@ -204,10 +204,8 @@ public class CertificateBuilderTests
 
         // S/MIME KeyUsage flags
         var ku = leaf.Extensions.OfType<X509KeyUsageExtension>().Single().KeyUsages;
-        ku.Should().HaveFlag(X509KeyUsageFlags.DigitalSignature);
-        ku.Should().HaveFlag(X509KeyUsageFlags.NonRepudiation);
-        ku.Should().HaveFlag(X509KeyUsageFlags.KeyEncipherment);
-        ku.Should().HaveFlag(X509KeyUsageFlags.DataEncipherment);
+        // Signing usages only: RFC 9881 section 5 forbids encipherment on ML-DSA keys.
+        ku.Should().Be(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.NonRepudiation);
 
         // Email in rfc822Name SAN slot (per RFC 8551)
         var sanExt = leaf.Extensions.Single(e => e.Oid != null && e.Oid.Value == "2.5.29.17");

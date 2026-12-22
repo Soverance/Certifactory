@@ -7,8 +7,6 @@ namespace Soverance.Certifactory.Pq;
 
 using System.Security.Cryptography.X509Certificates;
 using Org.BouncyCastle.Asn1;
-using Org.BouncyCastle.Asn1.Nist;
-using Org.BouncyCastle.Asn1.Pkcs;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Pkcs;
@@ -23,10 +21,11 @@ public static class PfxExporter
     /// Produces a PFX byte array from a BC X509 cert + private key. The
     /// resulting bytes are written directly to disk by CLI handlers — this
     /// avoids round-tripping through .NET's X509Certificate2.Export, which
-    /// can't re-serialize ML-DSA / SLH-DSA private keys.
+    /// can't re-serialize ML-DSA / SLH-DSA private keys. Keys and certificates are
+    /// encrypted with PBES2 + AES-256-CBC (see <see cref="Pkcs12Writer"/>).
     ///
     /// Pass <paramref name="issuerChain"/> to bundle issuer certs (never a self-signed
-    /// root) after the cert in the key entry's chain.
+    /// root), e.g. the intermediate for a leaf, so a server can present the full chain.
     ///
     /// For hybrid certs, pass <paramref name="altPrivateKey"/> to also store
     /// the alt private key under a "<friendlyName>-alt" alias. Without this,
@@ -34,9 +33,7 @@ public static class PfxExporter
     /// be lost on disk).
     ///
     /// <para>
-    /// Convention: the "-alt" suffix is reserved. Callers should not pass a
-    /// <paramref name="friendlyName"/> ending in "-alt" since Task 6.8's loader
-    /// uses that suffix to distinguish primary vs. alt key entries.
+    /// A name that itself ends in "-alt" is fine: see <see cref="IsAltAlias"/>.
     /// </para>
     /// </summary>
     public static byte[] ToPfxBytes(
@@ -47,35 +44,17 @@ public static class PfxExporter
         AsymmetricKeyParameter? altPrivateKey = null,
         IReadOnlyList<Org.BouncyCastle.X509.X509Certificate>? issuerChain = null)
     {
-        // PBES2 + AES-256-CBC (PBKDF2-HMAC-SHA256) for both the shrouded private keys and
-        // the certificate bags. BC's defaults are the legacy PKCS#12 PBEs (3DES keys, RC2-40
-        // certs) — obsolete, and unreadable by OpenSSL 3 without -legacy.
-        var store = new Pkcs12StoreBuilder()
-            .SetKeyAlgorithm(NistObjectIdentifiers.IdAes256Cbc, PkcsObjectIdentifiers.IdHmacWithSha256)
-            .SetCertAlgorithm(NistObjectIdentifiers.IdAes256Cbc, PkcsObjectIdentifiers.IdHmacWithSha256)
-            .Build();
-        var certEntry = new X509CertificateEntry(bcCert);
-        store.SetCertificateEntry(friendlyName, certEntry);
-
-        // The key entry's chain is the cert followed by any issuer certs to bundle
-        // (e.g. the intermediate for a leaf), so a server can present the full chain.
-        var chain = new[] { certEntry }
-            .Concat((issuerChain ?? Array.Empty<Org.BouncyCastle.X509.X509Certificate>())
-                .Select(c => new X509CertificateEntry(c)))
-            .ToArray();
-        store.SetKeyEntry(friendlyName, new AsymmetricKeyEntry(privateKey), chain);
-
-        if (altPrivateKey is not null)
-        {
-            store.SetKeyEntry(friendlyName + "-alt",
-                new AsymmetricKeyEntry(altPrivateKey),
-                chain);
-        }
-
-        using var ms = new MemoryStream();
-        store.Save(ms, password.ToCharArray(), Random);
-        return ms.ToArray();
+        return Pkcs12Writer.Write(bcCert, privateKey, altPrivateKey, friendlyName, password,
+            issuerChain ?? Array.Empty<Org.BouncyCastle.X509.X509Certificate>(), Random);
     }
+
+    /// <summary>
+    /// True for the alias holding a hybrid certificate's alt key: "&lt;name&gt;-alt" beside a
+    /// key entry named "&lt;name&gt;". The suffix alone isn't enough, since a certificate's
+    /// own name can end in "-alt".
+    /// </summary>
+    internal static bool IsAltAlias(Pkcs12Store store, string alias) =>
+        alias.EndsWith("-alt", StringComparison.Ordinal) && store.IsKeyEntry(alias[..^"-alt".Length]);
 
     /// <summary>
     /// Loads the certificate of a PFX's (primary) key entry — the leaf, never a bundled
@@ -100,13 +79,11 @@ public static class PfxExporter
     {
         ArgumentNullException.ThrowIfNull(pfxBytes);
         ArgumentNullException.ThrowIfNull(password);
-        var store = new Pkcs12StoreBuilder().Build();
-        using (var ms = new MemoryStream(pfxBytes))
-            store.Load(ms, password.ToCharArray());
+        var store = Pkcs12Password.Load(pfxBytes, password);
 
         foreach (string alias in store.Aliases)
         {
-            if (store.IsKeyEntry(alias) && !alias.EndsWith("-alt"))
+            if (store.IsKeyEntry(alias) && !IsAltAlias(store, alias))
                 return X509CertificateLoader.LoadCertificate(store.GetCertificate(alias).Certificate.GetEncoded());
         }
         throw new InvalidOperationException(
@@ -120,15 +97,14 @@ public static class PfxExporter
     /// it works for ML-DSA / SLH-DSA / hybrid keys (which .NET's
     /// X509Certificate2 cannot re-export).
     ///
-    /// If the PFX contains multiple key entries, the first one BC enumerates
-    /// is returned. Certifactory-generated PFXs always contain exactly one.
+    /// A hybrid certificate's alt key is skipped; of several other key entries, the first
+    /// one BC enumerates is returned.
     /// </summary>
     public static AsymmetricCipherKeyPair ExtractKeyPair(string pfxPath, string password)
     {
         ArgumentNullException.ThrowIfNull(pfxPath);
         ArgumentNullException.ThrowIfNull(password);
-        using var fs = File.OpenRead(pfxPath);
-        return ExtractKeyPair(fs, password);
+        return ExtractKeyPair(File.ReadAllBytes(pfxPath), password);
     }
 
     /// <summary>
@@ -139,18 +115,11 @@ public static class PfxExporter
     {
         ArgumentNullException.ThrowIfNull(pfxBytes);
         ArgumentNullException.ThrowIfNull(password);
-        using var ms = new MemoryStream(pfxBytes);
-        return ExtractKeyPair(ms, password);
-    }
-
-    private static AsymmetricCipherKeyPair ExtractKeyPair(Stream pfxStream, string password)
-    {
-        var store = new Pkcs12StoreBuilder().Build();
-        store.Load(pfxStream, password.ToCharArray());
+        var store = Pkcs12Password.Load(pfxBytes, password);
 
         foreach (string alias in store.Aliases)
         {
-            if (store.IsKeyEntry(alias))
+            if (store.IsKeyEntry(alias) && !IsAltAlias(store, alias))
             {
                 var keyEntry = store.GetKey(alias);
                 var bcCert = store.GetCertificate(alias).Certificate;
@@ -178,8 +147,7 @@ public static class PfxExporter
     {
         ArgumentNullException.ThrowIfNull(pfxPath);
         ArgumentNullException.ThrowIfNull(password);
-        using var fs = File.OpenRead(pfxPath);
-        return ExtractHybridKeyPairs(fs, password);
+        return ExtractHybridKeyPairs(File.ReadAllBytes(pfxPath), password);
     }
 
     /// <summary>Bytes overload for tests / in-memory callers.</summary>
@@ -188,22 +156,14 @@ public static class PfxExporter
     {
         ArgumentNullException.ThrowIfNull(pfxBytes);
         ArgumentNullException.ThrowIfNull(password);
-        using var ms = new MemoryStream(pfxBytes);
-        return ExtractHybridKeyPairs(ms, password);
-    }
+        var store = Pkcs12Password.Load(pfxBytes, password);
 
-    private static (AsymmetricCipherKeyPair primary, AsymmetricCipherKeyPair? alt)
-        ExtractHybridKeyPairs(Stream pfxStream, string password)
-    {
-        var store = new Pkcs12StoreBuilder().Build();
-        store.Load(pfxStream, password.ToCharArray());
-
-        // Find primary key entry (alias not ending in "-alt") and its associated cert
+        // Find primary key entry (any but the alt alias) and its associated cert
         AsymmetricCipherKeyPair? primary = null;
         Org.BouncyCastle.X509.X509Certificate? bcCert = null;
         foreach (string alias in store.Aliases)
         {
-            if (store.IsKeyEntry(alias) && !alias.EndsWith("-alt"))
+            if (store.IsKeyEntry(alias) && !IsAltAlias(store, alias))
             {
                 var keyEntry = store.GetKey(alias);
                 bcCert = store.GetCertificate(alias).Certificate;
@@ -216,11 +176,11 @@ public static class PfxExporter
                 "PFX has no primary private key entry. " +
                 "Was the file generated without a private key, or is the password wrong?");
 
-        // Find alt key entry (alias ending in "-alt")
+        // Find alt key entry
         AsymmetricKeyParameter? altPrivate = null;
         foreach (string alias in store.Aliases)
         {
-            if (store.IsKeyEntry(alias) && alias.EndsWith("-alt"))
+            if (store.IsKeyEntry(alias) && IsAltAlias(store, alias))
             {
                 altPrivate = store.GetKey(alias).Key;
                 break;

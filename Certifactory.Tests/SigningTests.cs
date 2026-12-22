@@ -98,7 +98,7 @@ public class SigningTests
     [Fact]
     public void MlDsaSigner_generates_keypair()
     {
-        var signer = new MlDsaSigner();
+        var signer = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         signer.GenerateKeyPair();
         signer.AlgorithmId.Should().Be(KnownAlgorithms.MlDsa65);
         signer.KeyPair.Should().NotBeNull();
@@ -109,7 +109,7 @@ public class SigningTests
     [Fact]
     public void MlDsaSigner_creates_signature_factory()
     {
-        var signer = new MlDsaSigner();
+        var signer = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         signer.GenerateKeyPair();
         signer.CreateSignatureFactory().Should().NotBeNull();
     }
@@ -117,7 +117,7 @@ public class SigningTests
     [Fact]
     public void MlDsaSigner_factory_signs_and_verifies()
     {
-        var signer = new MlDsaSigner();
+        var signer = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         signer.GenerateKeyPair();
 
         byte[] message = "certifactory ml-dsa unit roundtrip"u8.ToArray();
@@ -154,7 +154,7 @@ public class SigningTests
     [Fact]
     public void MlDsaSigner_KeyPair_throws_when_read_before_init()
     {
-        var signer = new MlDsaSigner();
+        var signer = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         Action act = () => _ = signer.KeyPair;
         act.Should().Throw<InvalidOperationException>();
     }
@@ -162,7 +162,7 @@ public class SigningTests
     [Fact]
     public void MlDsaSigner_CreateSignatureFactory_throws_before_init()
     {
-        var signer = new MlDsaSigner();
+        var signer = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         Action act = () => signer.CreateSignatureFactory();
         act.Should().Throw<InvalidOperationException>();
     }
@@ -170,7 +170,7 @@ public class SigningTests
     [Fact]
     public void MlDsaSigner_GenerateKeyPair_twice_throws()
     {
-        var signer = new MlDsaSigner();
+        var signer = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         signer.GenerateKeyPair();
         Action act = () => signer.GenerateKeyPair();
         act.Should().Throw<InvalidOperationException>();
@@ -179,7 +179,7 @@ public class SigningTests
     [Fact]
     public void MlDsaSigner_LoadKeyPair_after_GenerateKeyPair_throws()
     {
-        var signer = new MlDsaSigner();
+        var signer = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         signer.GenerateKeyPair();
         var existingKeypair = signer.KeyPair;
         Action act = () => signer.LoadKeyPair(existingKeypair);
@@ -196,12 +196,6 @@ public class SigningTests
     public void SignerFactory_SupportedAlgorithms_includes_ml_dsa_65()
     {
         SignerFactory.SupportedAlgorithms.Should().Contain(KnownAlgorithms.MlDsa65);
-    }
-
-    [Fact]
-    public void MlDsaSigner_defaults_to_ml_dsa_65()
-    {
-        new MlDsaSigner().AlgorithmId.Should().Be(KnownAlgorithms.MlDsa65);
     }
 
     [Fact]
@@ -406,7 +400,7 @@ public class SigningTests
     {
         var primary = new RsaSigner();
         primary.GenerateKeyPair();
-        var alt = new MlDsaSigner();
+        var alt = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         alt.GenerateKeyPair();
 
         var hybrid = new HybridSigner(primary, alt);
@@ -419,7 +413,7 @@ public class SigningTests
     public void HybridSigner_GenerateKeyPair_initializes_both_inner_signers()
     {
         var primary = new RsaSigner();
-        var alt = new MlDsaSigner();
+        var alt = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         var hybrid = new HybridSigner(primary, alt);
 
         hybrid.GenerateKeyPair();
@@ -433,7 +427,7 @@ public class SigningTests
     {
         var primary = new RsaSigner();
         primary.GenerateKeyPair();
-        var alt = new MlDsaSigner();
+        var alt = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         alt.GenerateKeyPair();
         var hybrid = new HybridSigner(primary, alt);
 
@@ -447,7 +441,7 @@ public class SigningTests
     {
         var primary = new RsaSigner();
         primary.GenerateKeyPair();
-        var alt = new MlDsaSigner();
+        var alt = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         alt.GenerateKeyPair();
         var hybrid = new HybridSigner(primary, alt);
 
@@ -464,7 +458,7 @@ public class SigningTests
         // separately in Task 6.3's two-pass TBS path.
         var primary = new RsaSigner();
         primary.GenerateKeyPair();
-        var alt = new MlDsaSigner();
+        var alt = new MlDsaSigner(KnownAlgorithms.MlDsa65);
         alt.GenerateKeyPair();
         var hybrid = new HybridSigner(primary, alt);
 
@@ -479,6 +473,7 @@ public class SigningTests
         var h = (HybridSigner)s;
         h.PrimarySigner.Should().BeOfType<RsaSigner>();
         h.AltSigner.Should().BeOfType<MlDsaSigner>();
+        h.AltSigner.AlgorithmId.Should().Be(KnownAlgorithms.MlDsa87);
     }
 
     [Fact]

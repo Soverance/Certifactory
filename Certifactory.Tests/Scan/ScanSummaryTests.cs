@@ -71,7 +71,8 @@ public class ScanSummaryTests
         var counts = ScanSummary.Compute(doc);
 
         counts.QuantumSafe.Should().Be(0);
-        counts.Transitional.Should().Be(1); // safe sig + vulnerable key = mixed = transitional
+        counts.Transitional.Should().Be(0); // no alt signature or key of its own: not a hybrid certificate
+        counts.Vulnerable.Should().Be(1);
     }
 
     [Fact]

@@ -38,20 +38,71 @@ public class RemediationPlannerTests
     }
 
     [Fact]
-    public void OwnedVulnerableIntermediateCa_ReissuesMlDsa65()
+    public void OwnedVulnerableIntermediateCa_ReissuesMlDsa87()
     {
         var intermediate = Rsa("CN=MyIssuing", ca: true, hasKey: true, validYears: 5, ku: CaSign(), thumb: "ica1")
             with { IssuerName = "CN=MyRoot" };
         var plan = Plan(intermediate);
         var item = plan.All.Single();
         Assert.Equal(RemediationAction.ReissuePqc, item.Action);
-        Assert.Equal(TargetAlgorithm.MlDsa65, item.Target);
+        Assert.Equal(TargetAlgorithm.MlDsa87, item.Target);
         Assert.Equal(1, plan.ControllableCount);
 
         // Re-issued under its existing root via `intermediate` — NOT `ca`, which would mint a new root.
         Assert.Equal(
-            "certifactory intermediate \"MyIssuing\" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm ml-dsa-65",
+            "certifactory intermediate \"MyIssuing\" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm ml-dsa-87",
             item.CommandHint);
+    }
+
+    [Theory]
+    [InlineData("email", "certifactory smime \"x\" <password> <email> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm ml-dsa-87")]
+    [InlineData("code-signing", "certifactory codesign \"x\" <password> <issuing-ca.pfx> <issuing-ca-pw> ./out --org <organization> --algorithm ml-dsa-87")]
+    [InlineData("server", "certifactory server \"x\" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm ml-dsa-87")]
+    [InlineData(null, "certifactory server \"x\" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm ml-dsa-87")]
+    public void OwnedLeaf_IsReissuedByTheCommandForItsPurpose(string? purpose, string expected)
+    {
+        var plan = Plan(Rsa("CN=x", ca: false, hasKey: true, validYears: 1, ku: LeafSign(), thumb: "p1") with { Purpose = purpose });
+        Assert.Equal(expected, plan.All.Single().CommandHint);
+        Assert.Equal(purpose == "email", RemediationRenderer.Table(plan).Contains("not receive encrypted mail"));
+    }
+
+    [Theory]
+    [InlineData("CN=Acme\\, Inc Root,O=Acme", "\"Acme, Inc Root\"")]    // DN escaping undone: commands take names literally
+    [InlineData("CN=$(calc)", "\"<certificate-name>\"")]                // a shell would run this
+    [InlineData("CN=a\\\";calc;\\\"", "\"<certificate-name>\"")]
+    public void CommandHint_QuotesNamesSafely(string subject, string expected)
+    {
+        var hint = Plan(Rsa(subject, ca: true, hasKey: true, validYears: 30, ku: CaSign(), thumb: "n1")).All.Single().CommandHint;
+        Assert.Contains($"certifactory ca {expected} <password>", hint);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HybridCa_IsFoundThroughACrossSignedIntermediate(bool hybridPathFirst)
+    {
+        const string alt = "2.16.840.1.101.3.4.3.18";
+        var root1 = Rsa("CN=R1", ca: true, hasKey: false, validYears: 20, ku: CaSign(), thumb: "r1");
+        var root2 = Rsa("CN=R2", ca: true, hasKey: false, validYears: 20, ku: CaSign(), thumb: "r2")
+            with { IsHybrid = true, AltKeyAlgorithmOid = alt, AltSignatureAlgorithmOid = alt };
+        var int1 = Rsa("CN=Int", ca: true, hasKey: false, validYears: 5, ku: CaSign(), thumb: "i1") with { IssuerName = "CN=R1" };
+        var int2 = int1 with { IssuerName = "CN=R2", Sha256Thumbprint = "i2" };
+        var leaf = Rsa("CN=leaf", ca: false, hasKey: true, validYears: 1, ku: LeafSign(), thumb: "l1") with { IssuerName = "CN=Int" };
+
+        var plan = hybridPathFirst ? Plan(root1, root2, int2, int1, leaf) : Plan(root1, root2, int1, int2, leaf);
+        Assert.Equal(TargetAlgorithm.Hybrid, plan.Controllable.Single().Target);
+    }
+
+    [Fact]
+    public void AnIssuerMissingFromTheCbom_IsNamedInEveryOutput()
+    {
+        var leaf = Rsa("CN=leaf", ca: false, hasKey: true, validYears: 1, ku: LeafSign(), thumb: "l1") with { IssuerName = "CN=Elsewhere" };
+        var plan = Plan(leaf);
+        foreach (var text in new[] { RemediationRenderer.Table(plan), RemediationRenderer.Markdown(plan), RemediationRenderer.Json(plan) })
+            Assert.Contains("Not in this CBOM: CN=Elsewhere.", text);
+
+        var ca = Rsa("CN=Elsewhere", ca: true, hasKey: false, validYears: 20, ku: CaSign(), thumb: "c1");
+        Assert.DoesNotContain("Not in this CBOM", RemediationRenderer.Table(Plan(leaf, ca)));
     }
 
     [Fact]
@@ -70,11 +121,11 @@ public class RemediationPlannerTests
     }
 
     [Fact]
-    public void OwnedLongLivedSigningLeaf_ReissuesSlhDsa()
+    public void OwnedLongLivedSigningLeaf_ReissuesMlDsa87()
     {
         var plan = Plan(Rsa("CN=CodeSign", ca: false, hasKey: true, validYears: 15, ku: LeafSign(), thumb: "cs1"));
         var item = plan.All.Single();
-        Assert.Equal(TargetAlgorithm.SlhDsa256s, item.Target);
+        Assert.Equal(TargetAlgorithm.MlDsa87, item.Target);
         Assert.Contains("certifactory server", item.CommandHint);
         // server's real signature is 6 positionals; the hint must be runnable, not
         // the 3-positional "ca" shape reused by mistake.
@@ -82,10 +133,10 @@ public class RemediationPlannerTests
     }
 
     [Fact]
-    public void OwnedTlsLeaf_ReissuesHybrid()
+    public void OwnedTlsLeaf_WithoutHybridIssuer_ReissuesMlDsa87()
     {
         var plan = Plan(Rsa("CN=web", ca: false, hasKey: true, validYears: 1, ku: LeafKeyEst(), thumb: "w1"));
-        Assert.Equal(TargetAlgorithm.Hybrid, plan.All.Single().Target);
+        Assert.Equal(TargetAlgorithm.MlDsa87, plan.All.Single().Target);
     }
 
     [Fact]
@@ -151,6 +202,17 @@ public class RemediationPlannerTests
 
         var plan = Plan(cert);
         Assert.Equal(RemediationAction.None, plan.All.Single().Action);
+
+        // Safe, so nothing to reissue, but not the parameter set CNSA 2.0 lists.
+        Assert.Equal(1, plan.SafeOutsideCnsaCount);
+        Assert.Contains("isn't in NSA's CNSA suites", RemediationRenderer.Table(plan));
+        Assert.Contains("isn't in NSA's CNSA suites", RemediationRenderer.Markdown(plan));
+
+        // Hybrid certificates from earlier versions are signed with SHA-256.
+        var hybrid = cert with { IsHybrid = true, SignatureAlgorithmOid = "1.2.840.113549.1.1.11", SubjectKeyAlgorithmOid = "1.2.840.113549.1.1.1",
+            SubjectKeySizeBits = 4096, AltSignatureAlgorithmOid = "2.16.840.1.101.3.4.3.18", AltKeyAlgorithmOid = "2.16.840.1.101.3.4.3.18" };
+        Assert.Equal(1, Plan(hybrid).SafeOutsideCnsaCount);
+        Assert.Equal(0, Plan(hybrid with { SignatureAlgorithmOid = "1.2.840.113549.1.1.12" }).SafeOutsideCnsaCount);
     }
 
     [Fact]

@@ -69,6 +69,10 @@ public static class CbomBuilder
             {
                 new() { Name = "certifactory:certificate:role", Value = RoleFor(c) }
             };
+            if (c.Purpose is not null)
+                certProperties.Add(new Property { Name = "certifactory:certificate:purpose", Value = c.Purpose });
+            if (c.PssHash is not null)
+                certProperties.Add(new Property { Name = CnsaSuite.PssHashPropertyName, Value = c.PssHash });
             // Custody is a tri-state: emit the property only when local key material
             // was actually inspected (owned-key / public-only). A null value means
             // custody is undetermined (e.g. a cert observed over the wire), so we omit
@@ -102,6 +106,13 @@ public static class CbomBuilder
                 }
             });
 
+            var keyProperties = new List<Property>
+            {
+                new() { Name = "certifactory:key:usage", Value = KeyUsageStringFor(c.KeyUsages) }
+            };
+            if (c.SubjectKeyCurve is not null)
+                keyProperties.Add(new Property { Name = CnsaSuite.CurvePropertyName, Value = c.SubjectKeyCurve });
+
             components.Add(new Component
             {
                 Type = "cryptographic-asset",
@@ -110,10 +121,7 @@ public static class CbomBuilder
                 Name = keyAlg.Name.EndsWith(" public key", StringComparison.Ordinal)
                     ? keyAlg.Name
                     : keyAlg.Name + " public key",
-                Properties = new List<Property>
-                {
-                    new() { Name = "certifactory:key:usage", Value = KeyUsageStringFor(c.KeyUsages) }
-                },
+                Properties = keyProperties,
                 CryptoProperties = new CryptoProperties
                 {
                     AssetType = "related-crypto-material",
@@ -135,7 +143,7 @@ public static class CbomBuilder
             dependencies.Add(new Dependency { Ref = keyRef, DependsOn = new List<string> { keyAlg.BomRef } });
         }
 
-        return new CbomDocument
+        var doc = new CbomDocument
         {
             Metadata = new Metadata
             {
@@ -152,6 +160,8 @@ public static class CbomBuilder
             Components = components,
             Dependencies = dependencies
         };
+        CnsaSuite.Annotate(doc);
+        return doc;
     }
 
     /// <summary>

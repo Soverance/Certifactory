@@ -6,7 +6,6 @@
 namespace Soverance.Certifactory.Commands;
 
 using System.CommandLine;
-using Soverance.Certifactory.Scan;
 using Soverance.Certifactory.Scan.Remediate;
 using Soverance.Certifactory.Scan.Risk;
 
@@ -16,12 +15,10 @@ public static class RemediateCommand
     {
         var inputOption = new Option<string?>("--input")
         { Description = "Read the CBOM from this file instead of stdin." };
-        var formatOption = new Option<string>("--format")
-        { Description = "Console output format: table (default) or json.", DefaultValueFactory = _ => "table" };
+        var formatOption = CbomInput.FormatOption();
         var reportOption = new Option<string?>("--report")
         { Description = "Also write a shareable Markdown remediation report to this path." };
-        var topOption = new Option<int>("--top")
-        { Description = "Limit the controllable action list to the N highest-risk assets.", DefaultValueFactory = _ => 20 };
+        var topOption = CbomInput.TopOption("Limit the controllable action list to the N highest-risk assets.");
         var quantumYearOption = new Option<int?>("--quantum-year")
         { Description = "Mosca override: estimated year a cryptographically-relevant quantum computer arrives." };
         var shelfLifeOption = new Option<double?>("--data-shelf-life")
@@ -41,15 +38,8 @@ public static class RemediateCommand
 
         cmd.SetAction(parseResult =>
         {
-            var inputPath = parseResult.GetValue(inputOption);
-            string json = inputPath is not null ? File.ReadAllText(inputPath) : Console.In.ReadToEnd();
-
-            var doc = CbomSerializer.Deserialize(json);
-            if (doc is null)
-            {
-                Console.Error.WriteLine("Error: could not parse CBOM input.");
-                return 1;
-            }
+            var doc = CbomInput.Read(parseResult.GetValue(inputOption));
+            if (doc is null) return 1;
 
             var options = new RiskOptions(
                 TopN: parseResult.GetValue(topOption),

@@ -58,7 +58,7 @@ Every quantum-vulnerable asset in the CBOM lands in exactly one bucket:
 | **Controllable** | You hold the private key (`certifactory:certificate:custody = owned-key`) — Certifactory can recommend a concrete reissue command. |
 | **Vendor-dependent** | The certificate is a trust anchor you don't control the key for (`custody = public-only`) — e.g. a third-party root CA. No direct action; you're waiting on the vendor to ship a PQC root. |
 | **Manual review** | The input CBOM has no custody enrichment at all (see "Custody degradation" below) — `remediate` can't tell which keys you hold, so it declines to guess. |
-| **Already safe** | The asset is already hybrid or fully quantum-safe — nothing to do. |
+| **Already safe** | The asset is already hybrid or fully quantum-safe — nothing to do. A certificate qualifies only if its own key and its issuer's signature both do. |
 
 Only third-party roots and vendor-controlled trust anchors are vendor-dependent;
 your own self-signed CAs and leaf/server certs — anything Certifactory (or any
@@ -78,38 +78,60 @@ algorithm using a fixed, documented precedence (first match wins):
 
 | Precedence | Condition | Target |
 |---|---|---|
-| 1 | Role is `root-ca` | `ml-dsa-87` |
-| 2 | Role is `intermediate-ca` | `ml-dsa-65` |
-| 3 | Non-CA, validity span ≥ **10 years**, and usage is `signature` | `slh-dsa-256s` |
-| 4 | Everything else (leaf / TLS endpoint, or shorter-lived / key-establishment) | `hybrid` |
+| 1 | Issued under a hybrid CA (any hybrid CA above it in the CBOM) | `hybrid` |
+| 2 | Everything else, roots included | `ml-dsa-87` |
 
 This is the single source of truth for the mapping; the same table is
 reproduced in [README.md, "Post-quantum remediation playbook"](../README.md#post-quantum-remediation-playbook)
-so it never drifts between the two documents. CA certificates get a
-pure PQ signature algorithm since they don't need classical interop with
-legacy peers the way a public-facing leaf does. Root CAs get the highest
-NIST category (`ml-dsa-87`, category 5): they live the longest (typically
-20+ years) and their compromise is total, so the extra ~1.3 KB per signature
-is cheap insurance against future cryptanalysis of module lattices.
-Intermediates are shorter-lived and rotated more often, so they stay on
-`ml-dsa-65` (category 3). Long-lived,
-signature-only certificates get `slh-dsa-256s` (stateless, conservative,
-appropriate for something that won't be reissued again soon). Everything
-else — the common case, especially TLS-facing leaves — gets `hybrid` for
-maximum compatibility during the transition.
+so it never drifts between the two documents. A target must be issuable, and
+the result must actually be safe. A hybrid certificate can only be issued by a
+hybrid CA, so `hybrid` is recommended only under one; there it is also the only
+good choice, because a hybrid CA signs a non-hybrid certificate with RSA alone.
+Any CA can issue `ml-dsa-87`, but only one from a post-quantum CA is safe (see
+"Reissue CAs first" below). ML-DSA-87 has the highest NIST category (5) and is
+the only general-purpose signature in NSA's CNSA 2.0 suite ([cnsa.md](cnsa.md)).
+It costs about 1.3 KB more per signature than ML-DSA-65.
+
+**Already safe is safe.** A certificate that is quantum-safe with another
+algorithm, such as `ml-dsa-65` or `slh-dsa-256s`, isn't reissued. A note says
+how many are outside NSA's CNSA suites, in case you have to follow them. That
+includes hybrid certificates from earlier versions, which are signed with SHA-256.
+
+**Reissue CAs first**, then issue the certificates beneath them from the new CA.
+A certificate is only as strong as the CA that signs it: an ML-DSA certificate
+issued by the old RSA CA is still quantum-vulnerable, and `remediate` will say
+so on the next scan.
+
+**Some clients can't use ML-DSA certificates yet.** If yours can't, create a
+hybrid root instead (`certifactory ca ... --algorithm hybrid`) and issue the
+certificates from it with `--algorithm hybrid`: older clients see ordinary RSA.
+
+**Scan the CAs too.** If the CBOM has no certificate for the CA that issued
+something, the plan can't tell whether that CA is classical (then it has to be
+replaced first, or the new certificate is no safer) or hybrid (then `hybrid` is
+the right algorithm). The plan names the missing CAs.
+
+The plan prints each of these notes when it applies, in every output format.
 
 Each recommendation comes with a copy-pasteable command hint, e.g.:
 
 ```
-certifactory server "example.com" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm hybrid
+certifactory server "example.com" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm ml-dsa-87
 certifactory ca "Example Root CA" <password> ./out --algorithm ml-dsa-87
-certifactory intermediate "Example Issuing CA" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm ml-dsa-65
+certifactory intermediate "Example Issuing CA" <password> <root-ca.pfx> <root-ca-pw> ./out --algorithm ml-dsa-87
 ```
 
 An intermediate CA is re-issued with [`intermediate`](intermediate.md), signed
-by its existing root — not with `ca`, which would mint a brand-new root. A
+by its root — not with `ca`, which would mint a brand-new root. A
 leaf's `<issuing-ca.pfx>` is whichever CA signed it: its root, or its
 intermediate.
+
+A leaf's command follows the purpose `scan` recorded for it
+(`certifactory:certificate:purpose`, from the extended key usage): `server`,
+[`smime`](smime.md) for email, or `codesign` for code signing. Without a recorded
+purpose it is `server`. ML-DSA and SLH-DSA keys can only sign, so an S/MIME
+certificate reissued with one can't receive encrypted mail; the plan notes this.
+A name that a shell could misread inside quotes is shown as `<certificate-name>`.
 
 ## Arguments and Options
 
@@ -118,7 +140,7 @@ intermediate.
 | `--input <file>` | (Optional) Read the CBOM from this file instead of standard input. |
 | `--format table\|json` | (Optional) Console output format. `table` (default) prints a human-readable playbook headline plus the controllable worst-first list. `json` prints the full machine-readable plan: bucket counts, custody-enrichment flag, and every asset with its action, target algorithm, and command hint. |
 | `--report <path.md>` | (Optional) In addition to the console output, write a shareable Markdown remediation report to this path. |
-| `--top <N>` | (Optional) Limit the controllable action list (both the console table and the Markdown report) to the N highest-risk assets. Default: **20**. |
+| `--top <N>` | (Optional) Limit the controllable action list (both the console table and the Markdown report) to the N highest-risk assets. At least 1. Default: **20**. |
 | `--quantum-year <YYYY>` | (Optional) Mosca time-horizon override, passed through to the underlying risk scoring. Only takes effect when paired with `--data-shelf-life`. |
 | `--data-shelf-life <years>` | (Optional) Mosca time-horizon override. Only takes effect when paired with `--quantum-year`. |
 | `--migration-time <years>` | (Optional) Mosca time-horizon override. Default: **1**. Only used when `--quantum-year` and `--data-shelf-life` are both supplied. |
@@ -135,7 +157,7 @@ gate. Use `risk --fail-over` for a CI gate on inventory risk.
 | Code | Meaning |
 |---|---|
 | `0` | Success. The CBOM was parsed and a remediation plan was produced — regardless of how many assets ended up controllable, vendor-dependent, or in need of manual review. |
-| `1` | The CBOM input (stdin or `--input` file) could not be parsed as valid CBOM JSON. An error is printed to stderr and no plan is produced. |
+| `1` | No usable input: the CBOM (stdin or `--input` file) is missing, empty, not JSON or not CycloneDX, nothing was piped in, or an option value is invalid. An error is printed to stderr and no plan is produced. |
 
 ## Output Formats
 
@@ -146,7 +168,8 @@ vendor-dependent · N manual-review · N already safe (N assets)`), a custody
 note if the input CBOM lacked custody enrichment (a different one for
 `tls-scan` input; see below), and the top `--top`
 controllable assets worst first, each with its target algorithm and a
-copy-pasteable command hint. An empty CBOM gets a note saying there is
+copy-pasteable command hint. A certificate that has already expired is marked
+`(expired YYYY-MM-DD)`; its score is unchanged. An empty CBOM gets a note saying there is
 nothing to remediate.
 
 When the output is piped or saved to a file on Windows, the table uses ASCII
@@ -156,9 +179,9 @@ default code pages have no arrow character.
 ### `--format json`
 
 Prints the same plan as a single JSON object to stdout — bucket counts,
-`custodyPresent`, `timestamp`, and an `assets` array where every asset
+`custodyPresent`, `timestamp`, a `notes` array, and an `assets` array where every asset
 (controllable or not) carries its score, grade, action, target algorithm,
-and command hint (`null` when the action isn't `ReissuePqc`). Intended for
+`expired` flag and command hint (`null` when the action isn't `ReissuePqc`). Intended for
 tooling/automation rather than human reading.
 
 ### `--report <path.md>`
@@ -230,8 +253,12 @@ Remediation plan: 2 controllable · 1 vendor-dependent · 0 manual-review · 1 a
 Controllable — fix these (worst first), top 2:
    88.0  [F]  CN=Example Root CA   reissue → ml-dsa-87
             certifactory ca "Example Root CA" <password> ./out --algorithm ml-dsa-87
-   25.5  [B]  CN=example.com   reissue → hybrid
-            certifactory server "example.com" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm hybrid
+   25.5  [B]  CN=example.com   reissue → ml-dsa-87
+            certifactory server "example.com" <password> <server-ip> <issuing-ca.pfx> <issuing-ca-pw> ./out --algorithm ml-dsa-87
+
+Note: Reissue CAs first, then issue the certificates beneath them from the new CA: a certificate is only as strong as the CA that signs it.
+
+Note: Some clients cannot use ML-DSA certificates yet. For those, create a hybrid root (`certifactory ca ... --algorithm hybrid`) and issue the certificates from it with `--algorithm hybrid`.
 ```
 
 ## Roadmap

@@ -8,6 +8,7 @@ namespace Soverance.Certifactory.Pq;
 using System.Collections.Immutable;
 using System.Linq;
 using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Generators;
@@ -50,14 +51,54 @@ public sealed class RsaSigner : IPqSigner
     }
 
     public ISignatureFactory CreateSignatureFactory()
-        => new Asn1SignatureFactory("SHA256WITHRSA", KeyPair.Private, _random);
+        => new Asn1SignatureFactory("SHA384WITHRSA", KeyPair.Private, _random);   // SHA-384: CNSA 1.0
 }
 
 /// <summary>
-/// FIPS 204 ML-DSA signer for one parameter set: ML-DSA-65 (NIST category 3, the
-/// default) or ML-DSA-87 (category 5 — the highest; recommended for long-lived
-/// root CAs). ML-DSA-87 costs ~1.3 KB more per signature (4,627 vs 3,309 bytes)
-/// and ~0.6 KB more per public key (2,592 vs 1,952 bytes).
+/// ECDSA on P-384 with SHA-384: the elliptic-curve signature NSA's CNSA 1.0 suite approves
+/// until post-quantum algorithms are available. Classical, so not quantum-safe.
+/// </summary>
+public sealed class EcdsaP384Signer : IPqSigner
+{
+    private const string AlreadyInitializedMessage =
+        "GenerateKeyPair/LoadKeyPair must be called exactly once per instance.";
+
+    private readonly SecureRandom _random = new();
+    private AsymmetricCipherKeyPair? _keyPair;
+
+    public string AlgorithmId => KnownAlgorithms.EcdsaP384;
+
+    public AsymmetricCipherKeyPair KeyPair
+        => _keyPair ?? throw new InvalidOperationException(
+            "Call GenerateKeyPair or LoadKeyPair before accessing KeyPair.");
+
+    public void GenerateKeyPair()
+    {
+        if (_keyPair is not null)
+            throw new InvalidOperationException(AlreadyInitializedMessage);
+
+        var gen = new ECKeyPairGenerator();
+        gen.Init(new ECKeyGenerationParameters(SecObjectIdentifiers.SecP384r1, _random));
+        _keyPair = gen.GenerateKeyPair();
+    }
+
+    public void LoadKeyPair(AsymmetricCipherKeyPair keyPair)
+    {
+        if (_keyPair is not null)
+            throw new InvalidOperationException(AlreadyInitializedMessage);
+
+        _keyPair = keyPair;
+    }
+
+    public ISignatureFactory CreateSignatureFactory()
+        => new Asn1SignatureFactory("SHA384WITHECDSA", KeyPair.Private, _random);
+}
+
+/// <summary>
+/// FIPS 204 ML-DSA signer for one parameter set: ML-DSA-87 (NIST category 5, the
+/// highest, and the only one in NSA's CNSA 2.0 suite) or ML-DSA-65 (category 3).
+/// ML-DSA-87 costs ~1.3 KB more per signature (4,627 vs 3,309 bytes) and ~0.6 KB
+/// more per public key (2,592 vs 1,952 bytes).
 /// </summary>
 public sealed class MlDsaSigner : IPqSigner
 {
@@ -68,8 +109,6 @@ public sealed class MlDsaSigner : IPqSigner
     private readonly MLDsaParameters _parameters;
     private readonly string _bcSignatureName;
     private AsymmetricCipherKeyPair? _keyPair;
-
-    public MlDsaSigner() : this(KnownAlgorithms.MlDsa65) { }
 
     public MlDsaSigner(string algorithmId)
     {
@@ -236,7 +275,8 @@ public sealed class HybridSigner : IPqSigner
 public static class SignerFactory
 {
     private static readonly ImmutableArray<string> _supported =
-        ImmutableArray.Create(KnownAlgorithms.Rsa4096, KnownAlgorithms.MlDsa65, KnownAlgorithms.MlDsa87, KnownAlgorithms.SlhDsa256s, KnownAlgorithms.Hybrid);
+        ImmutableArray.Create(KnownAlgorithms.Hybrid, KnownAlgorithms.MlDsa87, KnownAlgorithms.MlDsa65,
+            KnownAlgorithms.SlhDsa256s, KnownAlgorithms.Rsa4096, KnownAlgorithms.EcdsaP384);
 
     public static IPqSigner Create(string algorithmId)
     {
@@ -245,10 +285,11 @@ public static class SignerFactory
         return algorithmId switch
         {
             KnownAlgorithms.Rsa4096 => new RsaSigner(),
+            KnownAlgorithms.EcdsaP384 => new EcdsaP384Signer(),
             KnownAlgorithms.MlDsa65 => new MlDsaSigner(KnownAlgorithms.MlDsa65),
             KnownAlgorithms.MlDsa87 => new MlDsaSigner(KnownAlgorithms.MlDsa87),
             KnownAlgorithms.SlhDsa256s => new SlhDsaSigner(),
-            KnownAlgorithms.Hybrid => new HybridSigner(new RsaSigner(), new MlDsaSigner()),
+            KnownAlgorithms.Hybrid => new HybridSigner(new RsaSigner(), new MlDsaSigner(KnownAlgorithms.MlDsa87)),
             _ => throw new ArgumentException(
                 $"Unknown signing algorithm: '{algorithmId}'. Supported: {string.Join(", ", _supported)}.",
                 nameof(algorithmId))
@@ -276,7 +317,7 @@ public static class SignerFactory
         // only coincide with the subject key for self-signed roots. An ML-DSA-65
         // intermediate signed by an ML-DSA-87 root must reload as an ML-DSA-65 signer.
         var bcCert = DotNetUtilities.FromX509Certificate(cert);
-        var primary = CreateByOid(bcCert.SubjectPublicKeyInfo.Algorithm.Algorithm.Id);
+        var primary = CreateForKey(bcCert.SubjectPublicKeyInfo.Algorithm);
 
         var altSpkiExt = cert.Extensions.FirstOrDefault(
             e => e.Oid?.Value == HybridExtensions.SubjectAltPublicKeyInfoOid.Id);
@@ -284,19 +325,21 @@ public static class SignerFactory
         {
             // .NET's RawData is the extension's inner value (the SPKI SEQUENCE), unwrapped.
             var altSpki = SubjectPublicKeyInfo.GetInstance(Asn1Object.FromByteArray(altSpkiExt.RawData));
-            return new HybridSigner(primary, CreateByOid(altSpki.Algorithm.Algorithm.Id));
+            return new HybridSigner(primary, CreateForKey(altSpki.Algorithm));
         }
 
         return primary;
     }
 
-    private static IPqSigner CreateByOid(string oid) => oid switch
+    private static IPqSigner CreateForKey(AlgorithmIdentifier key) => key.Algorithm.Id switch
     {
-        "1.2.840.113549.1.1.1"  => new RsaSigner(),         // rsaEncryption (subject key)
-        "1.2.840.113549.1.1.11" => new RsaSigner(),         // sha256WithRSAEncryption
+        "1.2.840.113549.1.1.1"  => new RsaSigner(),         // rsaEncryption
+        "1.2.840.10045.2.1" => SecObjectIdentifiers.SecP384r1.Equals(key.Parameters)   // id-ecPublicKey
+            ? new EcdsaP384Signer()
+            : throw new NotSupportedException("Elliptic-curve issuers must use the P-384 curve."),
         "2.16.840.1.101.3.4.3.18" => new MlDsaSigner(KnownAlgorithms.MlDsa65), // id-ml-dsa-65
         "2.16.840.1.101.3.4.3.19" => new MlDsaSigner(KnownAlgorithms.MlDsa87), // id-ml-dsa-87
         "2.16.840.1.101.3.4.3.24" => new SlhDsaSigner(),    // id-slh-dsa-sha2-256s (NOT .20 — that's 128s)
-        _ => throw new NotSupportedException($"Unknown algorithm OID: '{oid}'.")
+        var oid => throw new NotSupportedException($"Unknown algorithm OID: '{oid}'.")
     };
 }

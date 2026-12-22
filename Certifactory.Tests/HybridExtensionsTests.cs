@@ -83,8 +83,8 @@ public class HybridExtensionsTests
         // Primary signature OID should be sha256WithRSAEncryption — this is the
         // load-bearing assertion that catches the SPKI-derived-vs-factory-derived
         // signature algorithm bug (rsaEncryption is the KEY OID 1.2.840.113549.1.1.1;
-        // sha256WithRSAEncryption is the SIGNATURE OID 1.2.840.113549.1.1.11).
-        cert.SignatureAlgorithm.Value.Should().Be("1.2.840.113549.1.1.11");
+        // sha384WithRSAEncryption is the SIGNATURE OID 1.2.840.113549.1.1.12).
+        cert.SignatureAlgorithm.Value.Should().Be("1.2.840.113549.1.1.12");
     }
 
     [Fact]

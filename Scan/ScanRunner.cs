@@ -16,6 +16,12 @@ public sealed class ScanResult
 {
     public required CbomDocument Document { get; init; }
     public List<string> Warnings { get; init; } = new();
+
+    /// <summary>Distinct certificates in the CBOM.</summary>
+    public int CertificateCount { get; init; }
+
+    /// <summary>True when an input was missing, unreadable or skipped.</summary>
+    public bool HadFailures { get; init; }
 }
 
 /// <summary>
@@ -33,7 +39,7 @@ public static class ScanRunner
         if (options.PfxPasswordFile is not null)
         {
             if (File.Exists(options.PfxPasswordFile))
-                pfxPassword = File.ReadAllText(options.PfxPasswordFile).Trim();
+                pfxPassword = ReadPassword(options.PfxPasswordFile, warnings);
             else
                 warnings.Add($"Password file not found: '{options.PfxPasswordFile}'. Encrypted keystores will be skipped.");
         }
@@ -54,16 +60,46 @@ public static class ScanRunner
 
         warnings.AddRange(loaded.Warnings);
 
-        var discovered = loaded.Certificates
-            .Select(l => CertificateInspector.Inspect(l.Cert, l.SourceDescription, l.HasPrivateKey))
-            .ToList();
+        var discovered = new List<DiscoveredCertificate>();
+        foreach (var l in loaded.Certificates)
+        {
+            if (CertificateInspector.TryInspect(l.Cert, l.SourceDescription, l.HasPrivateKey, out var error) is { } d)
+                discovered.Add(d);
+            else
+                warnings.Add($"Skipped a certificate in '{l.SourceDescription}': {error}");
+        }
+        bool hadFailures = warnings.Count > 0;
 
-        foreach (var group in discovered.GroupBy(d => d.Sha256Thumbprint).Where(g => g.Count() > 1))
-            warnings.Add($"Certificate '{group.First().SubjectName}' was found at {group.Count()} locations; counted once.");
+        // One line in total: the Windows user stores mirror the machine stores, so
+        // --system-stores alone finds dozens of duplicates.
+        var groups = discovered.GroupBy(d => d.Sha256Thumbprint).ToList();
+        var duplicates = groups.Where(g => g.Count() > 1).ToList();
+        if (duplicates.Count == 1)
+            warnings.Add($"Certificate '{duplicates[0].First().SubjectName}' was found at {duplicates[0].Count()} locations; counted once.");
+        else if (duplicates.Count > 1)
+            warnings.Add($"{duplicates.Count} certificates were found at more than one location; each is counted once.");
 
         // Pass every copy through: CbomBuilder collapses duplicates itself and merges
         // their custody (a public .crt beside the keyed .pfx must still read owned-key).
         var doc = CbomBuilder.Build(discovered, hostName, timestamp, toolVersion);
-        return new ScanResult { Document = doc, Warnings = warnings };
+        return new ScanResult
+        {
+            Document = doc, Warnings = warnings, CertificateCount = groups.Count, HadFailures = hadFailures
+        };
+    }
+
+    // Only the line ending goes: spaces can be part of a password (CertificateSource
+    // retries without them).
+    private static string? ReadPassword(string path, List<string> warnings)
+    {
+        try
+        {
+            return File.ReadAllText(path).TrimEnd('\r', '\n');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            warnings.Add($"Could not read password file '{path}': {ex.Message} Encrypted keystores will be skipped.");
+            return null;
+        }
     }
 }

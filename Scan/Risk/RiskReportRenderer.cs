@@ -22,6 +22,16 @@ public static class RiskReportRenderer
     private static string? NoteFor(RiskAssessment a) =>
         a.Assets.Count == 0 ? EmptyNote : a.EnrichmentPresent ? null : EnrichmentNote;
 
+    /// <summary>Suffix for an expired asset's name, shared with the remediation reports.</summary>
+    internal static string Expired(string? expiredOn) => expiredOn is null ? "" : $" (expired {expiredOn})";
+
+    private static string CnsaLine(RiskAssessment a)
+    {
+        int unknown = a.CnsaCount(CnsaLevel.Unknown);
+        return $"NSA CNSA suites: {a.CnsaCount(CnsaLevel.Cnsa2)} in 2.0, {a.CnsaCount(CnsaLevel.Cnsa1)} in 1.0 (interim), " +
+               $"{a.CnsaCount(CnsaLevel.NotListed)} in neither" + (unknown > 0 ? $", {unknown} can't tell" : "");
+    }
+
     /// <param name="ascii">Use ASCII separators, for output encodings that lack the others.</param>
     public static string Table(RiskAssessment a, bool ascii = false)
     {
@@ -30,6 +40,7 @@ public static class RiskReportRenderer
         sb.AppendLine();
         sb.AppendLine($"Post-quantum risk: {a.InventoryScore:0.0}/100  Grade {a.Grade} ({RiskGrade.Label(a.Grade)})");
         sb.AppendLine($"  F {a.BandCounts['F']}  D {a.BandCounts['D']}  C {a.BandCounts['C']}  B {a.BandCounts['B']}  A {a.BandCounts['A']}   ({a.Assets.Count} assets)");
+        if (a.Assets.Count > 0) sb.AppendLine("  " + CnsaLine(a));
         if (NoteFor(a) is { } note) { sb.AppendLine(); sb.AppendLine(note); }
         if (a.Assets.Count == 0) return sb.ToString();
         sb.AppendLine();
@@ -40,7 +51,7 @@ public static class RiskReportRenderer
         {
             var r = a.Assets[i];
             var drivers = r.Drivers.Count > 0 ? $" {dash} " + string.Join(", ", r.Drivers) : "";
-            sb.AppendLine($"  {r.Score,5:0.0}  [{r.Grade}]  {r.Name}{drivers}");
+            sb.AppendLine($"  {r.Score,5:0.0}  [{r.Grade}]  {r.Name}{Expired(r.ExpiredOn)}{drivers}");
         }
         return sb.ToString();
     }
@@ -62,7 +73,9 @@ public static class RiskReportRenderer
                 assetType = r.AssetType,
                 score = r.Score,
                 grade = r.Grade.ToString(),
+                expired = r.ExpiredOn is not null,
                 drivers = r.Drivers,
+                cnsa = r.Cnsa is null ? null : new { level = CnsaSuite.Id(r.Cnsa.Level), reasons = r.Cnsa.Reasons },
                 factors = new
                 {
                     usage = r.Factors.Usage,
@@ -75,6 +88,32 @@ public static class RiskReportRenderer
             })
         };
         return JsonSerializer.Serialize(projection, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    private static void AppendCnsa(StringBuilder sb, RiskAssessment a)
+    {
+        sb.AppendLine("## NSA CNSA Suites");
+        sb.AppendLine();
+        sb.AppendLine("Compared with the algorithms in NSA's advisory \"Immediate Actions to Push Toward Post-Quantum\" " +
+                      "(December 2026). CNSA 2.0 is its post-quantum suite, CNSA 1.0 the classical one it accepts in the " +
+                      "meantime. Only US national security systems must follow them, and the risk score doesn't use them.");
+        sb.AppendLine();
+        sb.AppendLine("| Suite | Assets |");
+        sb.AppendLine("|---|---|");
+        sb.AppendLine($"| CNSA 2.0 | {a.CnsaCount(CnsaLevel.Cnsa2)} |");
+        sb.AppendLine($"| CNSA 1.0 (interim) | {a.CnsaCount(CnsaLevel.Cnsa1)} |");
+        sb.AppendLine($"| Neither | {a.CnsaCount(CnsaLevel.NotListed)} |");
+        sb.AppendLine($"| Can't tell | {a.CnsaCount(CnsaLevel.Unknown)} |");
+        sb.AppendLine();
+
+        var outside = a.BelowCnsa(CnsaLevel.Cnsa1);
+        if (outside.Count == 0) return;
+        sb.AppendLine("| Asset | Outside the suites because |");
+        sb.AppendLine("|---|---|");
+        foreach (var r in outside.Take(a.Options.TopN))
+            sb.AppendLine($"| {r.Name} | {string.Join("; ", r.Cnsa?.Reasons ?? Array.Empty<string>())} |");
+        if (outside.Count > a.Options.TopN) sb.AppendLine($"| and {outside.Count - a.Options.TopN} more | see the JSON output |");
+        sb.AppendLine();
     }
 
     public static string Markdown(RiskAssessment a)
@@ -103,9 +142,11 @@ public static class RiskReportRenderer
         for (int i = 0; i < n; i++)
         {
             var r = a.Assets[i];
-            sb.AppendLine($"| {i + 1} | {r.Score:0.0} | {r.Grade} | {r.Name} | {r.AssetType} | {string.Join("; ", r.Drivers)} |");
+            sb.AppendLine($"| {i + 1} | {r.Score:0.0} | {r.Grade} | {r.Name}{Expired(r.ExpiredOn)} | {r.AssetType} | {string.Join("; ", r.Drivers)} |");
         }
         sb.AppendLine();
+
+        if (a.Assets.Count > 0) AppendCnsa(sb, a);
 
         sb.AppendLine("## Methodology");
         sb.AppendLine();

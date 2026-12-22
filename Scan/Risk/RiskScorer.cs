@@ -27,8 +27,12 @@ public static class RiskScorer
         {
             switch (comp.CryptoProperties?.AssetType)
             {
-                case "certificate": assets.Add(ScoreCertificate(comp, graph, options, now)); break;
-                case "protocol":    assets.Add(ScoreProtocol(comp, graph, options, now)); break;
+                case "certificate":
+                    assets.Add(ScoreCertificate(comp, graph, options, now) with { Cnsa = CnsaSuite.Assess(comp, graph) });
+                    break;
+                case "protocol":
+                    assets.Add(ScoreProtocol(comp, graph, options, now) with { Cnsa = CnsaSuite.Assess(comp, graph) });
+                    break;
             }
         }
 
@@ -53,14 +57,7 @@ public static class RiskScorer
 
     private static AssetRisk ScoreCertificate(Component comp, CbomGraph graph, RiskOptions options, DateTime now)
     {
-        var algs = graph.AlgorithmsFor(comp.BomRef);
-        bool hasVuln = algs.Any(a => a.Readiness == PqReadiness.Vulnerable);
-        bool hasSafe = algs.Any(a => a.Readiness == PqReadiness.QuantumSafe);
-        var readiness =
-            hasVuln && hasSafe ? RiskReadiness.Hybrid :
-            hasSafe            ? RiskReadiness.QuantumSafe :
-            hasVuln            ? RiskReadiness.Vulnerable :
-                                 RiskReadiness.Unknown;
+        var readiness = graph.CertificateReadiness(comp);
 
         string role = PropertyValue(comp, "certifactory:certificate:role") ?? "leaf";
 
@@ -76,13 +73,16 @@ public static class RiskScorer
         double validityF = ValidityFactor(
             comp.CryptoProperties?.CertificateProperties?.NotValidAfter, options, now);
 
-        return Build(comp.BomRef, comp.Name, "certificate", readiness, usage, role, validityF, keySize);
+        // Expiry never changes the score: the key may still protect recorded traffic or old signatures.
+        return Build(comp.BomRef, comp.Name, "certificate", readiness, usage, role, validityF, keySize)
+            with { ExpiredOn = CbomGraph.ExpiredOn(comp, now) };
     }
 
     private static AssetRisk ScoreProtocol(Component comp, CbomGraph graph, RiskOptions options, DateTime now)
     {
         var kex = graph.KexFor(comp.BomRef);
         var readiness =
+            PredatesTls13(comp)                       ? RiskReadiness.Vulnerable :
             kex.IsHybrid                              ? RiskReadiness.Hybrid :
             kex.Readiness == PqReadiness.QuantumSafe  ? RiskReadiness.QuantumSafe :
             kex.Readiness == PqReadiness.Vulnerable   ? RiskReadiness.Vulnerable :
@@ -103,6 +103,11 @@ public static class RiskScorer
         return Build(comp.BomRef, comp.Name, "protocol", readiness, "key-establishment", "tls-endpoint",
             validityF, null, readinessOverride);
     }
+
+    // Post-quantum key exchange exists only in TLS 1.3, so an older version is vulnerable
+    // even when the CBOM records no group.
+    private static bool PredatesTls13(Component comp) =>
+        Tls.TlsVersionText.Parse(comp.CryptoProperties?.ProtocolProperties) < 1.3m;
 
     private static AssetRisk Build(
         string bomRef, string name, string assetType,

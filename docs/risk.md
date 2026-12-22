@@ -11,7 +11,7 @@ The complete scoring ruleset — every weight and threshold — is documented in
 ## Command Syntax
 
 ```
-certifactory risk [--input <cbom.json>] [--format table|json] [--report <path.md>] [--top <N>] [--quantum-year <YYYY>] [--data-shelf-life <years>] [--migration-time <years>] [--fail-over <score>]
+certifactory risk [--input <cbom.json>] [--format table|json] [--report <path.md>] [--top <N>] [--quantum-year <YYYY>] [--data-shelf-life <years>] [--migration-time <years>] [--fail-over <score>] [--require-cnsa 1.0|2.0]
 ```
 
 `risk` takes no positional arguments — it always operates on a whole CBOM document, read either from a file or from standard input.
@@ -40,11 +40,12 @@ certifactory risk --input cbom.json
 | `--input <file>` | (Optional) Read the CBOM from this file instead of standard input. |
 | `--format table\|json` | (Optional) Console output format. `table` (default) prints a human-readable, worst-first summary. `json` prints the full machine-readable assessment: inventory score/grade, per-band counts, and every scored asset with its factor breakdown. |
 | `--report <path.md>` | (Optional) In addition to the console output, write a shareable Markdown risk report to this path — suitable for leadership / compliance audiences. |
-| `--top <N>` | (Optional) Limit the prioritized asset list (both the console table and the Markdown report) to the N highest-risk assets. Default: **20**. |
+| `--top <N>` | (Optional) Limit the prioritized asset list (both the console table and the Markdown report) to the N highest-risk assets. At least 1. Default: **20**. |
 | `--quantum-year <YYYY>` | (Optional) Mosca time-horizon override: the estimated calendar year a cryptographically-relevant quantum computer (CRQC) arrives. Only takes effect when paired with `--data-shelf-life`. |
 | `--data-shelf-life <years>` | (Optional) Mosca time-horizon override: how many years the data an asset protects must remain confidential. Only takes effect when paired with `--quantum-year`. |
 | `--migration-time <years>` | (Optional) Mosca time-horizon override: years required to complete the PQ migration once started. Default: **1**. Only used when `--quantum-year` and `--data-shelf-life` are both supplied. |
 | `--fail-over <score>` | (Optional) CI gate: if the inventory score exceeds this value, `risk` exits with code `2` instead of `0`. |
+| `--require-cnsa 1.0\|2.0` | (Optional) CI gate: exit with code `2` if any asset falls short of this NSA CNSA suite, or can't be shown to meet it, or if the CBOM has no assets at all. `1.0` also accepts `2.0`. See [cnsa.md](cnsa.md). |
 
 See [README.md, "Post-quantum risk scoring"](../README.md#post-quantum-risk-scoring) for exactly how `--quantum-year`/`--data-shelf-life`/`--migration-time` change the scoring math (the Mosca override).
 
@@ -52,23 +53,23 @@ See [README.md, "Post-quantum risk scoring"](../README.md#post-quantum-risk-scor
 
 | Code | Meaning |
 |---|---|
-| `0` | Success. The CBOM was parsed and scored — regardless of how risky the resulting assessment is — and (if `--fail-over` was given) the inventory score did not exceed the threshold. |
-| `1` | The CBOM input (stdin or `--input` file) could not be parsed as valid CBOM JSON. An error is printed to stderr and nothing is scored. |
-| `2` | `--fail-over <score>` was supplied and the inventory score exceeded it. A gate-failure message (`Risk gate failed: inventory score X > Y`) is printed to stderr. Use this in CI to fail a build/pipeline when your cryptographic inventory's risk regresses past a threshold. |
+| `0` | Success. The CBOM was parsed and scored — regardless of how risky the resulting assessment is — and every gate that was given passed. |
+| `1` | No usable input: the CBOM (stdin or `--input` file) is missing, empty, not JSON or not CycloneDX, nothing was piped in, or an option value is invalid. An error is printed to stderr and nothing is scored. |
+| `2` | `--require-cnsa` was supplied and at least one asset falls short; stderr lists them with the reasons. Or `--fail-over <score>` was supplied and the inventory score exceeded it. A gate-failure message (`Risk gate failed: inventory score X > Y`) is printed to stderr. Use this in CI to fail a build/pipeline when your cryptographic inventory's risk regresses past a threshold. |
 
 ## Output Formats
 
 ### Console table (default)
 
-Prints the inventory headline (score, grade, per-band counts) followed by the top `--top` assets, worst first, each annotated with its top 1–2 human-readable risk drivers.
+Prints the inventory headline (score, grade, per-band counts, and how many assets are in NSA's [CNSA suites](cnsa.md), which never affects the score) followed by the top `--top` assets, worst first, each annotated with its top 1–2 human-readable risk drivers. A certificate that has already expired is marked `(expired YYYY-MM-DD)` here and in the Markdown report; expiry never changes the score.
 
 ### `--format json`
 
-Prints the same assessment as a single JSON object to stdout — `inventoryScore`, `grade`, `gradeLabel`, `timestamp`, `enrichmentPresent`, per-grade `bandCounts`, and an `assets` array where each entry carries its score, grade, drivers, and the full four-factor breakdown (`usage`, `role`, `validity`, `keyStrength`, `exposure`, `readinessFactor`). Intended for tooling/automation rather than human reading.
+Prints the same assessment as a single JSON object to stdout — `inventoryScore`, `grade`, `gradeLabel`, `timestamp`, `enrichmentPresent`, per-grade `bandCounts`, and an `assets` array where each entry carries its score, grade, drivers, an `expired` flag, its `cnsa` level with reasons, and the full four-factor breakdown (`usage`, `role`, `validity`, `keyStrength`, `exposure`, `readinessFactor`). Intended for tooling/automation rather than human reading.
 
 ### `--report <path.md>`
 
-Independently of `--format`, writes a Markdown report to the given path: a headline grade, a posture/band-count table, a worst-first prioritized remediation table, and a methodology footnote pointing back to the README ruleset. Useful for sharing a point-in-time assessment with people who won't run the CLI themselves.
+Independently of `--format`, writes a Markdown report to the given path: a headline grade, a posture/band-count table, a worst-first prioritized remediation table, what falls outside the CNSA suites and why, and a methodology footnote pointing back to the README ruleset. Useful for sharing a point-in-time assessment with people who won't run the CLI themselves.
 
 ## Example Invocation
 
@@ -98,6 +99,12 @@ certifactory scan ./certs | certifactory risk --fail-over 40
 
 Exits `2` (failing the pipeline step) if the inventory score is above 40 (worse than grade B).
 
+### CI gate — require NSA's CNSA 2.0 algorithms
+
+```bash
+certifactory scan ./certs | certifactory risk --require-cnsa 2.0
+```
+
 ### Apply a Mosca time-horizon override
 
 ```bash
@@ -111,6 +118,7 @@ Reinterprets the validity factor: if the data an asset protects (10 years of con
 ```
 Post-quantum risk: 37.8/100  Grade B (Guarded)
   F 1  D 0  C 0  B 1  A 1   (3 assets)
+  NSA CNSA suites: 1 in 2.0, 1 in 1.0 (interim), 1 in neither
 
 Top 3 by risk:
    88.0  [F]  CN=root — quantum-vulnerable algorithm, harvest-now-decrypt-later exposure

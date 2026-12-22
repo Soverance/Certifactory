@@ -14,7 +14,7 @@ public static class ScanCommand
     {
         var pathsArg = new Argument<string[]>("paths")
         {
-            Description = "Files or directories to scan for certificates/keystores (.pem .crt .cer .der .pfx .p12).",
+            Description = "Files or directories to scan for certificates/keystores (.pem .crt .cer .der .p7b .p7c .pfx .p12).",
             Arity = ArgumentArity.ZeroOrMore
         };
         var outputOption = new Option<string?>("--output")
@@ -50,6 +50,13 @@ public static class ScanCommand
                 OutputPath: parseResult.GetValue(outputOption),
                 Summary: parseResult.GetValue(summaryOption));
 
+            if (opts.Paths.Count == 0 && !opts.IncludeSystemStores)
+            {
+                Console.Error.WriteLine(
+                    "Error: nothing to scan. Give one or more files or folders, or use --system-stores.");
+                return 1;
+            }
+
             var result = ScanRunner.Run(
                 opts,
                 hostName: Environment.MachineName,
@@ -72,6 +79,12 @@ public static class ScanCommand
 
             foreach (var w in result.Warnings)
                 Console.Error.WriteLine("warning: " + w);
+
+            if (result.CertificateCount > 0) return 0;
+            Console.Error.WriteLine(result.HadFailures
+                ? "Error: no certificates could be read."
+                : "note: no certificates found.");
+            return result.HadFailures ? 1 : 0;
         });
 
         return cmd;

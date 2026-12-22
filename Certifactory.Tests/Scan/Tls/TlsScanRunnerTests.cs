@@ -18,6 +18,7 @@ using Xunit;
 
 namespace Certifactory.Tests.Scan.Tls;
 
+[Collection(NetworkTests.Name)]
 public class TlsScanRunnerTests
 {
     [Fact]
@@ -31,12 +32,7 @@ public class TlsScanRunnerTests
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var serverTask = Task.Run(async () =>
-        {
-            using var c = await listener.AcceptTcpClientAsync();
-            using var ssl = new SslStream(c.GetStream(), false);
-            await ssl.AuthenticateAsServerAsync(serverCert);
-        });
+        var serverTask = ServeOneTarget(listener, serverCert);
 
         try
         {
@@ -65,13 +61,8 @@ public class TlsScanRunnerTests
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
 
         // Runner dedupes (host, port) before probing, so the duplicate target below
-        // should still result in exactly one TCP connection/handshake.
-        var serverTask = Task.Run(async () =>
-        {
-            using var c = await listener.AcceptTcpClientAsync();
-            using var ssl = new SslStream(c.GetStream(), false);
-            await ssl.AuthenticateAsServerAsync(serverCert);
-        });
+        // should still result in a single probe (two connections).
+        var serverTask = ServeOneTarget(listener, serverCert);
 
         try
         {
@@ -98,6 +89,21 @@ public class TlsScanRunnerTests
         var result = TlsScanRunner.Run(opts, "H", "2026-07-28T00:00:00Z", "1.0.0");
         result.Warnings.Should().Contain(w => w.Contains("not-a-target"));
     }
+
+    // A probe makes two connections: the hybrid-only handshake, which may fail, then the classical one.
+    private static Task ServeOneTarget(TcpListener listener, X509Certificate2 serverCert) => Task.Run(async () =>
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            try
+            {
+                using var c = await listener.AcceptTcpClientAsync();
+                using var ssl = new SslStream(c.GetStream(), false);
+                await ssl.AuthenticateAsServerAsync(serverCert);
+            }
+            catch { }
+        }
+    });
 
     private static IPqSigner Rsa() { var s = SignerFactory.Create(KnownAlgorithms.Rsa4096); s.GenerateKeyPair(); return s; }
 }

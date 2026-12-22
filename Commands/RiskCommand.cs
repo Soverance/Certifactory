@@ -17,20 +17,12 @@ public static class RiskCommand
         {
             Description = "Read the CBOM from this file instead of stdin."
         };
-        var formatOption = new Option<string>("--format")
-        {
-            Description = "Console output format: table (default) or json.",
-            DefaultValueFactory = _ => "table"
-        };
+        var formatOption = CbomInput.FormatOption();
         var reportOption = new Option<string?>("--report")
         {
             Description = "Also write a shareable Markdown risk report to this path."
         };
-        var topOption = new Option<int>("--top")
-        {
-            Description = "Limit the prioritized list to the N highest-risk assets.",
-            DefaultValueFactory = _ => 20
-        };
+        var topOption = CbomInput.TopOption("Limit the prioritized list to the N highest-risk assets.");
         var quantumYearOption = new Option<int?>("--quantum-year")
         {
             Description = "Mosca override: estimated year a cryptographically-relevant quantum computer arrives."
@@ -49,6 +41,12 @@ public static class RiskCommand
             Description = "Exit with code 2 if the inventory risk score exceeds this value (CI gate)."
         };
 
+        var requireCnsaOption = new Option<string?>("--require-cnsa")
+        {
+            Description = "Exit with code 2 if any asset falls short of this NSA CNSA suite: 1.0 (classical, interim) or 2.0 (post-quantum) (CI gate)."
+        };
+        requireCnsaOption.AcceptOnlyFromAmong("1.0", "2.0");
+
         var cmd = new Command("risk", "Score a CycloneDX CBOM for post-quantum risk (per-asset scores + inventory grade).");
         cmd.Add(inputOption);
         cmd.Add(formatOption);
@@ -58,20 +56,12 @@ public static class RiskCommand
         cmd.Add(shelfLifeOption);
         cmd.Add(migrationOption);
         cmd.Add(failOverOption);
+        cmd.Add(requireCnsaOption);
 
         cmd.SetAction(parseResult =>
         {
-            var inputPath = parseResult.GetValue(inputOption);
-            string json = inputPath is not null
-                ? File.ReadAllText(inputPath)
-                : Console.In.ReadToEnd();
-
-            var doc = CbomSerializer.Deserialize(json);
-            if (doc is null)
-            {
-                Console.Error.WriteLine("Error: could not parse CBOM input.");
-                return 1;
-            }
+            var doc = CbomInput.Read(parseResult.GetValue(inputOption));
+            if (doc is null) return 1;
 
             var options = new RiskOptions(
                 TopN: parseResult.GetValue(topOption),
@@ -95,14 +85,35 @@ public static class RiskCommand
                 Console.Error.WriteLine("Risk report written to " + reportPath);
             }
 
+            bool failed = false;
             if (options.FailOver is not null && assessment.InventoryScore > options.FailOver.Value)
             {
                 Console.Error.WriteLine(
                     $"Risk gate failed: inventory score {assessment.InventoryScore:0.0} > {options.FailOver.Value:0.0}");
-                return 2;
+                failed = true;
             }
 
-            return 0;
+            if (parseResult.GetValue(requireCnsaOption) is { } suite)
+            {
+                // A gate that checked nothing must not pass: the path scanned may be wrong.
+                if (assessment.Assets.Count == 0)
+                {
+                    Console.Error.WriteLine("CNSA gate failed: the CBOM has no certificates or TLS endpoints to check.");
+                    failed = true;
+                }
+
+                var below = assessment.BelowCnsa(suite == "2.0" ? CnsaLevel.Cnsa2 : CnsaLevel.Cnsa1);
+                if (below.Count > 0)
+                {
+                    Console.Error.WriteLine($"CNSA gate failed: {below.Count} of {assessment.Assets.Count} assets fall short of CNSA {suite}:");
+                    foreach (var a in below.Take(options.TopN))
+                        Console.Error.WriteLine($"  {a.Name}: {string.Join("; ", a.Cnsa?.Reasons ?? Array.Empty<string>())}");
+                    if (below.Count > options.TopN) Console.Error.WriteLine($"  and {below.Count - options.TopN} more");
+                    failed = true;
+                }
+            }
+
+            return failed ? 2 : 0;
         });
 
         return cmd;

@@ -19,15 +19,31 @@ public static class TlsCbomBuilder
         IEnumerable<TlsEndpointResult> endpoints,
         string hostName,
         string timestamp,
-        string toolVersion)
+        string toolVersion,
+        List<string>? warnings = null)
     {
-        var eps = endpoints.Where(e => e.Succeeded && e.Chain.Count > 0).ToList();
+        // An endpoint without a chain counts when the reason is known (see ChainUnavailableReason).
+        var eps = endpoints.Where(e => e.Succeeded &&
+            (e.Chain.Count > 0 || !string.IsNullOrEmpty(e.KexGroup) || e.ChainUnavailableReason is not null)).ToList();
 
         // 1) Base doc from all served certs via the shipped pipeline — this yields
         // all cert:/key:/alg: components + deps + metadata, already deduped.
-        var discovered = eps
-            .SelectMany(e => e.Chain.Select(c => CertificateInspector.Inspect(c, Source(e), hasPrivateKey: null)))
-            .ToList();
+        // A certificate that can't be described is left out; its endpoint stays.
+        var discovered = new List<DiscoveredCertificate>();
+        var leafRefs = new Dictionary<TlsEndpointResult, string>(ReferenceEqualityComparer.Instance);
+        foreach (var e in eps)
+        {
+            for (int i = 0; i < e.Chain.Count; i++)
+            {
+                if (CertificateInspector.TryInspect(e.Chain[i], Source(e), hasPrivateKey: null, out var error) is { } d)
+                {
+                    discovered.Add(d);
+                    if (i == 0) leafRefs[e] = "cert:" + d.Sha256Thumbprint;
+                }
+                else
+                    warnings?.Add($"{e.Host}:{e.Port}: skipped a certificate it served: {error}");
+            }
+        }
         var doc = CbomBuilder.Build(discovered, hostName, timestamp, toolVersion);
 
         // Dedup KEX algorithm components by KexClassifier's canonical (case-
@@ -43,9 +59,6 @@ public static class TlsCbomBuilder
             var protoRef = e.ConnectTo is null
                 ? $"protocol:tls:{e.Host}:{e.Port}"
                 : $"protocol:tls:{e.Host}:{e.Port}@{e.ConnectTo}";
-            var leaf = CertificateInspector.Inspect(e.Chain[0], Source(e), hasPrivateKey: null);
-            var leafRef = "cert:" + leaf.Sha256Thumbprint;
-
             var dependsOn = new List<string>();
 
             if (!string.IsNullOrEmpty(e.KexGroup))
@@ -79,7 +92,13 @@ public static class TlsCbomBuilder
                 dependsOn.Add(kexRef);
             }
 
-            dependsOn.Add(leafRef);
+            if (leafRefs.TryGetValue(e, out var leafRef)) dependsOn.Add(leafRef);
+
+            var properties = new List<Property>();
+            if (e.ConnectTo is not null)
+                properties.Add(new Property { Name = ConnectToPropertyName, Value = e.ConnectTo });
+            if (e.MlKem1024Group is not null)
+                properties.Add(new Property { Name = CnsaSuite.MlKem1024PropertyName, Value = e.MlKem1024Group });
 
             doc.Components.Add(new Component
             {
@@ -88,9 +107,7 @@ public static class TlsCbomBuilder
                 Name = e.ConnectTo is null
                     ? $"TLS {e.TlsVersion} @ {e.Host}:{e.Port}"
                     : $"TLS {e.TlsVersion} @ {e.Host}:{e.Port} via {e.ConnectTo}",
-                Properties = e.ConnectTo is null
-                    ? null
-                    : new List<Property> { new() { Name = ConnectToPropertyName, Value = e.ConnectTo } },
+                Properties = properties.Count == 0 ? null : properties,
                 CryptoProperties = new CryptoProperties
                 {
                     AssetType = "protocol",
@@ -107,6 +124,7 @@ public static class TlsCbomBuilder
             doc.Dependencies.Add(new Dependency { Ref = protoRef, DependsOn = dependsOn });
         }
 
+        CnsaSuite.Annotate(doc);
         return doc;
     }
 

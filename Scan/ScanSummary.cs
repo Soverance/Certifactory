@@ -6,13 +6,18 @@
 namespace Soverance.Certifactory.Scan;
 
 using System.Text;
+using Soverance.Certifactory.Scan.Risk;
 using Soverance.Certifactory.Scan.Tls;
 
 public record PqReadinessCounts(
     int Vulnerable, int Transitional, int QuantumSafe,
     int CertificateCount, int KeyCount, int AlgorithmCount,
     int TlsEndpointCount = 0, int TlsVulnerableKex = 0, int TlsHybridKex = 0, int TlsSafeKex = 0,
-    IReadOnlyList<FamilyCount>? Families = null);
+    IReadOnlyList<FamilyCount>? Families = null, int Expired = 0,
+    IReadOnlyDictionary<CnsaLevel, CnsaCount>? Cnsa = null);
+
+/// <summary>How many certificates / TLS endpoints stand at one CNSA level.</summary>
+public record CnsaCount(int Certificates, int Endpoints);
 
 /// <summary>How many certificates / TLS endpoints depend on one hardness-assumption family.
 /// A hybrid asset counts once in each of its families.</summary>
@@ -24,23 +29,25 @@ public record FamilyCount(string Family, int Certificates, int Endpoints);
 /// </summary>
 public static class ScanSummary
 {
-    public static PqReadinessCounts Compute(CbomDocument doc)
+    public static PqReadinessCounts Compute(CbomDocument doc, DateTime? now = null)
     {
         var graph = new CbomGraph(doc);
+        var asOf = now ?? DateTime.UtcNow;
 
-        int vuln = 0, trans = 0, safe = 0, certs = 0;
+        int vuln = 0, trans = 0, safe = 0, certs = 0, expired = 0;
         foreach (var comp in doc.Components)
         {
             if (comp.CryptoProperties?.AssetType != "certificate") continue;
             certs++;
 
-            var readinesses = graph.AlgorithmsFor(comp.BomRef).Select(a => a.Readiness).ToList();
-            bool hasVuln = readinesses.Contains(PqReadiness.Vulnerable);
-            bool hasSafe = readinesses.Contains(PqReadiness.QuantumSafe);
+            if (CbomGraph.ExpiredOn(comp, asOf) is not null) expired++;
 
-            if (hasVuln && hasSafe) trans++;
-            else if (hasSafe) safe++;
-            else vuln++; // vulnerable or unknown-classical => pessimistic bucket
+            switch (graph.CertificateReadiness(comp))
+            {
+                case RiskReadiness.Hybrid:      trans++; break;
+                case RiskReadiness.QuantumSafe: safe++;  break;
+                default:                        vuln++;  break; // vulnerable or unknown => pessimistic bucket
+            }
         }
 
         int keys = doc.Components.Count(c => c.CryptoProperties?.AssetType == "related-crypto-material");
@@ -59,7 +66,21 @@ public static class ScanSummary
         }
 
         return new PqReadinessCounts(vuln, trans, safe, certs, keys, algs, tlsEndpoints, tlsVulnKex, tlsHybridKex, tlsSafeKex,
-            ComputeFamilies(doc, graph));
+            ComputeFamilies(doc, graph), expired, ComputeCnsa(doc, graph));
+    }
+
+    private static IReadOnlyDictionary<CnsaLevel, CnsaCount> ComputeCnsa(CbomDocument doc, CbomGraph graph)
+    {
+        var counts = Enum.GetValues<CnsaLevel>().ToDictionary(l => l, _ => new CnsaCount(0, 0));
+        foreach (var comp in doc.Components)
+        {
+            if (CnsaSuite.Assess(comp, graph) is not { } assessment) continue;
+            var count = counts[assessment.Level];
+            counts[assessment.Level] = comp.CryptoProperties!.AssetType == "protocol"
+                ? count with { Endpoints = count.Endpoints + 1 }
+                : count with { Certificates = count.Certificates + 1 };
+        }
+        return counts;
     }
 
     /// <summary>
@@ -114,6 +135,7 @@ public static class ScanSummary
         var sb = new StringBuilder();
         sb.AppendLine();
         sb.AppendLine($"Scanned {c.CertificateCount} certificates | {c.KeyCount} keys | {c.AlgorithmCount} distinct algorithms");
+        if (c.Expired > 0) sb.AppendLine($"{c.Expired} expired");
         sb.AppendLine();
         sb.AppendLine("Post-quantum readiness");
         sb.AppendLine($"  [!]  {c.Vulnerable,3} quantum-vulnerable");
@@ -140,6 +162,23 @@ public static class ScanSummary
                 sb.AppendLine(showEndpoints
                     ? $"  {f.Family,-28} {f.Certificates,3} / {f.Endpoints}"
                     : $"  {f.Family,-28} {f.Certificates,3}");
+        }
+
+        if (c.Cnsa is not null && c.CertificateCount + c.TlsEndpointCount > 0)
+        {
+            bool showEndpoints = c.TlsEndpointCount > 0;
+            void Line(string mark, CnsaLevel level, string label)
+            {
+                var n = c.Cnsa[level];
+                if (level == CnsaLevel.Unknown && n is { Certificates: 0, Endpoints: 0 }) return;
+                sb.AppendLine($"  {mark} {label,-28} {n.Certificates,3}" + (showEndpoints ? $" / {n.Endpoints}" : ""));
+            }
+            sb.AppendLine();
+            sb.AppendLine($"NSA CNSA suites (certificates{(showEndpoints ? " / endpoints" : "")})");
+            Line("[ok]", CnsaLevel.Cnsa2, "CNSA 2.0 (post-quantum)");
+            Line("[~] ", CnsaLevel.Cnsa1, "CNSA 1.0 (interim)");
+            Line("[!] ", CnsaLevel.NotListed, "in neither suite");
+            Line("[?] ", CnsaLevel.Unknown, "can't tell");
         }
 
         return sb.ToString();

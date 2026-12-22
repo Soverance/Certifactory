@@ -6,23 +6,19 @@
 namespace Soverance.Certifactory.Commands;
 
 using System.CommandLine;
-using System.Security.Cryptography.X509Certificates;
 
 public static class CodeSignCommand
 {
     public static Command Build()
     {
         var nameArg = new Argument<string>("certificateName") { Description = "CN for the code-signing certificate." };
-        var passArg = new Argument<string>("certificatePassword") { Description = "Password to secure the PFX." };
+        var passArg = IssueSupport.PasswordArgument("certificatePassword", "Password to secure the PFX.");
         var caArg = new Argument<string>("rootCA") { Description = "Absolute path to the issuing CA PFX (a root, or an intermediate from `intermediate`)." };
-        var caPassArg = new Argument<string>("rootCAPassword") { Description = "Password for the issuing CA PFX." };
+        var caPassArg = IssueSupport.PasswordArgument("rootCAPassword", "Password for the issuing CA PFX.");
         var dirArg = new Argument<string>("exportDirectory") { Description = "Directory where the PFX will be written." };
 
-        var algoOpt = new Option<string>("--algorithm")
-        {
-            Description = $"Signing algorithm for the leaf cert. Supported: {string.Join(", ", Pq.SignerFactory.SupportedAlgorithms)}. Default: {Pq.KnownAlgorithms.Rsa4096}. (CA's algorithm is detected from the loaded PFX.)",
-            DefaultValueFactory = _ => Pq.KnownAlgorithms.Rsa4096,
-        };
+        var algoOpt = IssueSupport.AlgorithmOption();
+        var forceOpt = OutputFiles.ForceOption();
         var authenticodeOpt = new Option<bool>("--authenticode")
         {
             Description = "Add the Microsoft Individual Code Signing EKU (1.3.6.1.4.1.311.2.1.21) alongside the standard code-signing EKU. Lifetime Signing is deliberately NOT added: it would make Authenticode signatures expire with the certificate, defeating timestamping.",
@@ -39,41 +35,31 @@ public static class CodeSignCommand
         cmd.Add(caPassArg);
         cmd.Add(dirArg);
         cmd.Add(algoOpt);
+        cmd.Add(forceOpt);
         cmd.Add(authenticodeOpt);
         cmd.Add(orgOpt);
 
         cmd.SetAction(parseResult =>
         {
             var name = parseResult.GetValue(nameArg)!;
-            var pwd = parseResult.GetValue(passArg)!;
-            var ca = parseResult.GetValue(caArg)!;
-            var caPwd = parseResult.GetValue(caPassArg)!;
-            var dir = parseResult.GetValue(dirArg)!;
-            var algo = parseResult.GetValue(algoOpt)!;
+            var force = parseResult.GetValue(forceOpt);
             var authenticode = parseResult.GetValue(authenticodeOpt);
             var org = parseResult.GetValue(orgOpt);
 
-            Common.EnsureDirectoryExists(dir);
+            var path = IssueSupport.OutputPath(
+                parseResult.GetValue(dirArg)!, name, force, issuerPath: parseResult.GetValue(caArg)!);
+            var pwd = PasswordInput.Resolve(parseResult.GetValue(passArg)!, "new certificate's password", isNew: true);
+            var caPwd = PasswordInput.Resolve(parseResult.GetValue(caPassArg)!, "issuing CA's password");
+            var (issuer, algo) = IssueSupport.LoadIssuer(
+                parseResult.GetValue(caArg)!, caPwd, Pq.CertificatePurpose.CodeSigning, parseResult.GetValue(algoOpt));
 
-            var caCert = Pq.PfxExporter.LoadCertificate(ca, caPwd);   // public cert only; keys come from BouncyCastle
-            var caSigner = Common.LoadCaSigner(caCert, ca, caPwd);
-
-            var leafSigner = Pq.SignerFactory.Create(algo);
-            leafSigner.GenerateKeyPair();
-            var (cert, pfxBytes) = Pq.CertificateBuilder.BuildCertificateWithPfx(new Pq.CertificateSpec(
-                Pq.CertificatePurpose.CodeSigning, name, pwd, leafSigner,
+            IssueSupport.Issue(algo, path, force, signer => new Pq.CertificateSpec(
+                Pq.CertificatePurpose.CodeSigning, name, pwd, signer,
                 ServerIp: null,
                 EmailAddress: null,
-                Issuer: new Pq.IssuerInfo(caCert, caSigner),
+                Issuer: issuer,
                 Organization: org,
-                Authenticode: authenticode));
-
-            Console.WriteLine($"Algorithm = {algo}");
-            Console.WriteLine($"Authenticode OIDs = {authenticode}");
-            Console.WriteLine("Certificate Thumbprint = " + cert.Thumbprint);
-            string path = Path.Combine(dir, name + ".pfx");
-            File.WriteAllBytes(path, pfxBytes);
-            Console.WriteLine("Certificate exported to " + path);
+                Authenticode: authenticode), $"Authenticode OIDs = {authenticode}");
         });
 
         return cmd;

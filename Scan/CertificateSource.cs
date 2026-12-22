@@ -5,7 +5,6 @@
 
 namespace Soverance.Certifactory.Scan;
 
-using Org.BouncyCastle.OpenSsl;
 using Org.BouncyCastle.Pkcs;
 using Org.BouncyCastle.X509;
 using BcX509 = Org.BouncyCastle.X509.X509Certificate;
@@ -28,13 +27,20 @@ public sealed class CertificateSourceResult
 
 /// <summary>
 /// Loads BouncyCastle certificates from files. Read-only: never returns private
-/// keys. Encrypted PKCS#12 without a supplied password is skipped with a warning,
-/// never a throw (honors the offline, never-prompt scan contract).
+/// keys. Anything that can't be read (an encrypted PKCS#12 without a password, a
+/// malformed file, a folder without permission) is skipped with a warning, never a
+/// throw (honors the offline, never-prompt scan contract).
 /// </summary>
 public static class CertificateSource
 {
-    private static readonly string[] Extensions =
-        { "*.pem", "*.crt", "*.cer", "*.der", "*.pfx", "*.p12" };
+    private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
+        { ".pem", ".crt", ".cer", ".der", ".pfx", ".p12", ".p7b", ".p7c" };
+
+    private static readonly HashSet<string> CertificateLabels = new()
+        { "CERTIFICATE", "X509 CERTIFICATE", "TRUSTED CERTIFICATE" };
+
+    private static readonly HashSet<string> BundleLabels = new()
+        { "PKCS7", "PKCS #7 SIGNED DATA", "CMS" };
 
     public static CertificateSourceResult LoadFromPath(string path, string? pfxPassword)
     {
@@ -48,9 +54,6 @@ public static class CertificateSource
                 case ".p12":
                     LoadPkcs12(path, pfxPassword, result);
                     break;
-                case ".der":
-                    LoadDer(path, result);
-                    break;
                 default:
                     LoadPemOrDer(path, result);
                     break;
@@ -58,7 +61,7 @@ public static class CertificateSource
         }
         catch (Exception ex)
         {
-            result.Warnings.Add($"Failed to read '{path}': {ex.Message}");
+            result.Warnings.Add($"Failed to read '{path}': {FirstLine(ex)}");
         }
         return result;
     }
@@ -66,10 +69,38 @@ public static class CertificateSource
     public static CertificateSourceResult LoadFromDirectory(string dir, string? pfxPassword)
     {
         var result = new CertificateSourceResult();
-        foreach (var pattern in Extensions)
-            foreach (var file in Directory.EnumerateFiles(dir, pattern, SearchOption.AllDirectories))
-                result.Merge(LoadFromPath(file, pfxPassword));
+        var visited = new HashSet<string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        Walk(dir, Path.GetFullPath(dir), pfxPassword, visited, result);
         return result;
+    }
+
+    /// <summary>
+    /// Loads a folder and its subfolders. Links to folders are followed, but each real
+    /// folder is entered once, so a link back to a parent can't loop. A folder that can't
+    /// be listed is reported and skipped.
+    /// </summary>
+    private static void Walk(
+        string dir, string realDir, string? pfxPassword, HashSet<string> visited, CertificateSourceResult result)
+    {
+        string[] files, subdirs;
+        try
+        {
+            realDir = Directory.ResolveLinkTarget(dir, returnFinalTarget: true)?.FullName ?? realDir;
+            if (!visited.Add(Path.TrimEndingDirectorySeparator(realDir))) return;
+            files = Directory.GetFiles(dir);
+            subdirs = Directory.GetDirectories(dir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            result.Warnings.Add($"Skipped folder '{dir}': {FirstLine(ex)}");
+            return;
+        }
+
+        foreach (var file in files.Where(f => Extensions.Contains(Path.GetExtension(f))))
+            result.Merge(LoadFromPath(file, pfxPassword));
+        foreach (var sub in subdirs)
+            Walk(sub, Path.Combine(realDir, Path.GetFileName(sub)), pfxPassword, visited, result);
     }
 
     private static void LoadPkcs12(string path, string? password, CertificateSourceResult result)
@@ -80,13 +111,11 @@ public static class CertificateSource
                 $"Skipped encrypted keystore '{path}': no password supplied (pass --pfx-password-file to inventory it).");
             return;
         }
-        var store = new Pkcs12StoreBuilder().Build();
-        using var fs = File.OpenRead(path);
-        try
-        {
-            store.Load(fs, password.ToCharArray());
-        }
-        catch (Exception)
+        // Spaces around a password can be part of it, or stray ones in the password file:
+        // try it as given, then trimmed.
+        var bytes = File.ReadAllBytes(path);
+        var store = TryOpen(bytes, password) ?? (password.Trim() != password ? TryOpen(bytes, password.Trim()) : null);
+        if (store is null)
         {
             result.Warnings.Add($"Skipped keystore '{path}': password did not decrypt it.");
             return;
@@ -97,6 +126,18 @@ public static class CertificateSource
             if (entry?.Certificate is not null)
                 AddOncePerFile(result, new LoadedCertificate(
                     entry.Certificate, $"{path}#{alias}", store.IsKeyEntry(alias)));
+        }
+    }
+
+    private static Pkcs12Store? TryOpen(byte[] pfx, string password)
+    {
+        try
+        {
+            return Pq.Pkcs12Password.Load(pfx, password);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
@@ -114,32 +155,86 @@ public static class CertificateSource
             result.Certificates[i] = loaded;
     }
 
-    private static void LoadDer(string path, CertificateSourceResult result)
-    {
-        using var fs = File.OpenRead(path);
-        var cert = new X509CertificateParser().ReadCertificate(fs);
-        if (cert is not null)
-            result.Certificates.Add(new LoadedCertificate(cert, path));
-    }
-
     private static void LoadPemOrDer(string path, CertificateSourceResult result)
     {
         var text = File.ReadAllText(path);
-        if (text.Contains("-----BEGIN CERTIFICATE-----"))
-        {
-            bool hasKey = text.Contains("PRIVATE KEY-----");
-            using var reader = new StringReader(text);
-            var pem = new PemReader(reader);
-            object? obj;
-            while ((obj = pem.ReadObject()) is not null)
-            {
-                if (obj is BcX509 cert)
-                    AddOncePerFile(result, new LoadedCertificate(cert, path, hasKey));
-            }
-        }
+        if (text.Contains("-----BEGIN "))
+            LoadPem(path, text, result);
         else
         {
-            LoadDer(path, result);
+            var bytes = File.ReadAllBytes(path);
+            ReadAll(bytes, path, hasKey: false, result);
+            if (result.Certificates.Count == 0)
+                result.Warnings.Add(bytes.Length == 0
+                    ? $"'{path}' is empty."
+                    : $"'{path}' holds no certificate in PEM, DER or PKCS#7 form.");
         }
     }
+
+    /// <summary>
+    /// Reads the certificate and PKCS#7 blocks of a PEM file. Each block stands alone, so a
+    /// malformed one is reported without losing the rest. Private keys are noted, never
+    /// parsed: an encrypted key must not hide the certificates beside it.
+    /// </summary>
+    private static void LoadPem(string path, string text, CertificateSourceResult result)
+    {
+        bool hasKey = text.Contains("PRIVATE KEY-----");
+        string? label = null;
+        var body = new System.Text.StringBuilder();
+
+        void Malformed(string reason) =>
+            result.Warnings.Add($"Skipped a malformed {label} block in '{path}': {reason}");
+        void WarnIfCutOff()
+        {
+            if (label is not null && (CertificateLabels.Contains(label) || BundleLabels.Contains(label)))
+                Malformed("it has no END line.");
+        }
+
+        foreach (var raw in text.ReplaceLineEndings("\n").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith("-----BEGIN ") && line.EndsWith("-----"))
+            {
+                WarnIfCutOff();
+                label = line["-----BEGIN ".Length..^"-----".Length];
+                body.Clear();
+            }
+            else if (line.StartsWith("-----END "))
+            {
+                try
+                {
+                    if (label is not null && CertificateLabels.Contains(label))
+                        // One certificate; TRUSTED CERTIFICATE appends trust settings to it.
+                        AddOncePerFile(result, new LoadedCertificate(
+                            new X509CertificateParser().ReadCertificate(Convert.FromBase64String(body.ToString()))
+                                ?? throw new InvalidDataException("it holds no certificate."),
+                            path, hasKey));
+                    else if (label is not null && BundleLabels.Contains(label))
+                        ReadAll(Convert.FromBase64String(body.ToString()), path, hasKey, result);
+                }
+                catch (Exception ex)
+                {
+                    Malformed(FirstLine(ex));
+                }
+                label = null;
+            }
+            else if (label is not null)
+            {
+                body.Append(line);
+            }
+        }
+        WarnIfCutOff();
+    }
+
+    /// <summary>Reads every certificate in DER data: a certificate, or a PKCS#7 bundle.</summary>
+    private static void ReadAll(byte[] der, string path, bool hasKey, CertificateSourceResult result)
+    {
+        var parser = new X509CertificateParser();
+        using var stream = new MemoryStream(der);
+        while (parser.ReadCertificate(stream) is { } cert)
+            AddOncePerFile(result, new LoadedCertificate(cert, path, hasKey));
+    }
+
+    // Some BouncyCastle messages carry a whole stack trace.
+    private static string FirstLine(Exception ex) => ex.Message.Split('\n')[0].TrimEnd();
 }

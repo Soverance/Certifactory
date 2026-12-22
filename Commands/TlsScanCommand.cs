@@ -18,8 +18,18 @@ public static class TlsScanCommand
         var targetsFile = new Option<string?>("--targets-file") { Description = "File with one host:port per line (# comments allowed)." };
         var output = new Option<string?>("--output") { Description = "Write the CBOM to this file instead of stdout." };
         var summary = new Option<bool>("--summary") { Description = "Print a post-quantum readiness summary to stderr." };
-        var timeout = new Option<int>("--timeout") { Description = "Per-target handshake timeout in seconds (default 10)." };
-        var concurrency = new Option<int>("--concurrency") { Description = "Max concurrent handshakes (default 8)." };
+        var timeout = new Option<int>("--timeout")
+        {
+            Description = "Time limit in seconds for each connection attempt, TCP connect and TLS handshake together. A target gets up to four attempts.",
+            DefaultValueFactory = _ => 10
+        };
+        var concurrency = new Option<int>("--concurrency")
+        {
+            Description = "Maximum number of targets probed at the same time.",
+            DefaultValueFactory = _ => 8
+        };
+        RequireAtLeastOne(timeout);
+        RequireAtLeastOne(concurrency);
         var connectTo = new Option<string[]>("--connect-to")
         {
             Description = "HOST:PORT:CONNECT_HOST:CONNECT_PORT (curl syntax, repeatable). Dial CONNECT_HOST:CONNECT_PORT " +
@@ -43,6 +53,12 @@ public static class TlsScanCommand
                 Concurrency: parseResult.GetValue(concurrency),
                 ConnectTo: parseResult.GetValue(connectTo));
 
+            if (opts.Targets.Count == 0 && opts.TargetsFile is null)
+            {
+                Console.Error.WriteLine("Error: no targets given. Pass one or more host:port targets, or --targets-file.");
+                return 1;
+            }
+
             var result = TlsScanRunner.Run(opts, Environment.MachineName,
                 DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"), Common.GetAssemblyVersion());
 
@@ -54,8 +70,20 @@ public static class TlsScanCommand
                 Console.Error.Write(ScanSummary.Render(ScanSummary.Compute(result.Document)));
 
             foreach (var w in result.Warnings) Console.Error.WriteLine("warning: " + w);
+
+            if (result.ScannedCount > 0) return 0;
+            Console.Error.WriteLine("Error: no target could be scanned.");
+            return 1;
         });
 
         return cmd;
     }
+
+    private static void RequireAtLeastOne(Option<int> option) =>
+        option.Validators.Add(result =>
+        {
+            // A token that isn't a number already has its own parse error.
+            if (result.Tokens.Count == 1 && int.TryParse(result.Tokens[0].Value, out var n) && n < 1)
+                result.AddError($"{option.Name} must be at least 1.");
+        });
 }

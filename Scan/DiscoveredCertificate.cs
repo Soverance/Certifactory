@@ -26,4 +26,11 @@ public record DiscoveredCertificate(
     bool IsCertificateAuthority = false,
     // Custody tri-state: null = undetermined (e.g. observed over the wire, local key
     // material never inspected), true = owned-key, false = public-only.
-    bool? HasPrivateKey = null);
+    bool? HasPrivateKey = null,
+    // What a leaf is for, from its extended key usage: server | email | code-signing, or
+    // null when it is a CA or says none of these.
+    string? Purpose = null,
+    // The curve of an elliptic-curve key, e.g. "P-384".
+    string? SubjectKeyCurve = null,
+    // The hash of an RSASSA-PSS signature, e.g. "SHA-384"; other signature OIDs name theirs.
+    string? PssHash = null);

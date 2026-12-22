@@ -3,7 +3,7 @@
 ## Usage
 
 ```
-certifactory gpg <keyName> <userName> <email> <passphrase> <exportDirectory>
+certifactory gpg <keyName> <userName> <email> <passphrase> <exportDirectory> [--no-git-config] [--force]
 ```
 
 ## Parameters
@@ -13,12 +13,14 @@ certifactory gpg <keyName> <userName> <email> <passphrase> <exportDirectory>
 | `keyName` | The name used for the output key files. The public key will be saved as `keyName.gpg.pub` and the secret key as `keyName.gpg.sec`. |
 | `userName` | The real name for the GPG User ID (e.g. `"Scott McCutchen"`). This should match your GitHub display name. |
 | `email` | The email address for the GPG User ID. This must match the email address associated with your GitHub account. |
-| `passphrase` | The passphrase used to protect the private key. |
+| `passphrase` | The passphrase used to protect the private key. It must not be empty. Use `-` to be prompted, `file:PATH` or `env:NAME` to keep it off the command line (`pass:TEXT` for a literal that looks like one of those). |
 | `exportDirectory` | The file path to a directory where the resulting key files will be exported. The directory will be created if it does not exist. |
+| `--no-git-config` | (Optional) Leave the global git configuration alone and print the commands that enable commit signing instead. The key is still imported into GPG. |
+| `--force` | (Optional) Overwrite existing key files. Without it, the command stops if either file already exists. |
 
 ## Details
 
-Generates a 4096-bit RSA GPG keypair suitable for GitHub commit signing. The keypair includes a master key (sign + certify) and an encryption subkey. Keys are exported in ASCII-armored OpenPGP format.
+Generates a 4096-bit RSA GPG keypair suitable for GitHub commit signing. The keypair includes a master key (sign + certify) and an encryption subkey. Its self-signatures use SHA-384, and it asks others to prefer SHA-384 and SHA-512. Keys are exported in ASCII-armored OpenPGP format; on Linux and macOS the secret key file is readable by its owner only.
 
 ## Automatic Configuration (when `gpg` is in PATH)
 
@@ -34,7 +36,7 @@ If `gpg` is found on the system, Certifactory will automatically:
 2. **Import the secret key** into your GPG keyring via `gpg --import`, using loopback pinentry mode to avoid the Pinentry GUI passphrase prompt
 3. **Set ownertrust to ultimate** so GPG does not display trust warnings when signing
 4. **Pre-seed the passphrase** into `gpg-agent` using `gpg-preset-passphrase`, so you are never prompted for the passphrase during commit signing
-5. **Configure git globally** for commit signing:
+5. **Configure git globally** for commit signing (skipped with `--no-git-config`):
    ```
    git config --global user.signingkey <KEY_ID>
    git config --global commit.gpgsign true

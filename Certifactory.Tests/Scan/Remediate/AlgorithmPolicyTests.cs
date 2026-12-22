@@ -11,17 +11,19 @@ using Xunit;
 public class AlgorithmPolicyTests
 {
     [Theory]
-    [InlineData("root-ca", "signature", 30, TargetAlgorithm.MlDsa87)]          // CA wins over long-validity; root → highest level
-    [InlineData("root-ca", "both", 2, TargetAlgorithm.MlDsa87)]                // root regardless of usage/validity
-    [InlineData("intermediate-ca", "signature", 30, TargetAlgorithm.MlDsa65)]  // shorter-lived, rotated more often
-    [InlineData("leaf", "signature", 30, TargetAlgorithm.SlhDsa256s)]          // long-lived non-CA signing
-    [InlineData("leaf", "signature", 10, TargetAlgorithm.SlhDsa256s)]          // boundary: >= 10 years
-    [InlineData("leaf", "signature", 9, TargetAlgorithm.Hybrid)]               // below threshold
-    [InlineData("leaf", "key-establishment", 30, TargetAlgorithm.Hybrid)]      // long but not signing
-    [InlineData("leaf", "signature", 3, TargetAlgorithm.Hybrid)]
-    [InlineData("tls-endpoint", "key-establishment", 1, TargetAlgorithm.Hybrid)]
-    public void Recommend_FollowsPrecedence(string role, string usage, double years, TargetAlgorithm expected)
-        => Assert.Equal(expected, AlgorithmPolicy.Recommend(role, usage, years));
+    [InlineData("root-ca")]
+    [InlineData("intermediate-ca")]
+    [InlineData("leaf")]
+    [InlineData("tls-endpoint")]
+    public void Recommend_is_the_only_general_purpose_signature_in_CNSA_2(string role)
+        => Assert.Equal(TargetAlgorithm.MlDsa87, AlgorithmPolicy.Recommend(role));
+
+    [Theory]
+    [InlineData("root-ca", TargetAlgorithm.MlDsa87)]          // a root has no issuer to match
+    [InlineData("intermediate-ca", TargetAlgorithm.Hybrid)]
+    [InlineData("leaf", TargetAlgorithm.Hybrid)]              // ML-DSA would get an RSA-only signature
+    public void Recommend_UnderAHybridCa_MatchesTheIssuer(string role, TargetAlgorithm expected)
+        => Assert.Equal(expected, AlgorithmPolicy.Recommend(role, underHybridCa: true));
 
     [Theory]
     [InlineData("root-ca", "ca")]

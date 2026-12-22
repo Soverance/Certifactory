@@ -9,6 +9,7 @@ using System.Security.Cryptography.X509Certificates;
 using Org.BouncyCastle.Asn1;
 using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Math;
 using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
@@ -25,7 +26,8 @@ public sealed record CertificateSpec(
     string? EmailAddress,
     IssuerInfo? Issuer,
     string? Organization = null,
-    bool Authenticode = false);
+    bool Authenticode = false,
+    IReadOnlyList<string>? SubjectAltNames = null);   // server: extra DNS names / IP addresses
 
 public sealed record IssuerInfo(
     X509Certificate2 Certificate,
@@ -190,9 +192,7 @@ public static class CertificateBuilder
         }
         else
         {
-            throw new InvalidOperationException(
-                "Hybrid certificates require a hybrid issuer CA. " +
-                "Issue this certificate from a CA that was generated with --algorithm hybrid.");
+            throw HybridIssuerRequired();
         }
 
         var exts = CollectExtensions(spec);
@@ -225,6 +225,16 @@ public static class CertificateBuilder
             : spec.Signer.KeyPair.Public;
         var subjectSpki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(pubKey);
 
+        // Encryption usages are only for keys that can encrypt. RFC 9881 section 5 (ML-DSA)
+        // and RFC 9909 section 6 (SLH-DSA) forbid them on signature-only keys.
+        // An EC key receives encrypted mail through key agreement; TLS needs only its signature.
+        int encipherment = pubKey switch
+        {
+            RsaKeyParameters => KeyUsage.KeyEncipherment | KeyUsage.DataEncipherment,
+            ECPublicKeyParameters when spec.Purpose == CertificatePurpose.Smime => KeyUsage.KeyAgreement,
+            _ => 0
+        };
+
         var list = new List<(DerObjectIdentifier, bool, Asn1Encodable)>();
 
         switch (spec.Purpose)
@@ -256,8 +266,7 @@ public static class CertificateBuilder
                 list.Add((X509Extensions.BasicConstraints, true,
                     new BasicConstraints(cA: false)));
                 list.Add((X509Extensions.KeyUsage, true,
-                    new KeyUsage(KeyUsage.DigitalSignature
-                        | KeyUsage.KeyEncipherment | KeyUsage.DataEncipherment)));
+                    new KeyUsage(KeyUsage.DigitalSignature | encipherment)));
                 list.Add((X509Extensions.ExtendedKeyUsage, false,
                     new ExtendedKeyUsage(KeyPurposeID.id_kp_serverAuth, KeyPurposeID.id_kp_clientAuth)));
                 list.Add((X509Extensions.SubjectKeyIdentifier, false,
@@ -270,15 +279,14 @@ public static class CertificateBuilder
                         X509ExtensionUtilities.CreateAuthorityKeyIdentifier(issuerSpki)));
                 }
                 list.Add((X509Extensions.SubjectAlternativeName, false,
-                    BuildServerSan(spec)));
+                    SubjectNames.ServerSan(spec.CommonName, spec.ServerIp, spec.SubjectAltNames)));
                 break;
 
             case CertificatePurpose.Smime:
                 list.Add((X509Extensions.BasicConstraints, true,
                     new BasicConstraints(cA: false)));
                 list.Add((X509Extensions.KeyUsage, true,
-                    new KeyUsage(KeyUsage.NonRepudiation | KeyUsage.DigitalSignature
-                        | KeyUsage.KeyEncipherment | KeyUsage.DataEncipherment)));
+                    new KeyUsage(KeyUsage.NonRepudiation | KeyUsage.DigitalSignature | encipherment)));
                 list.Add((X509Extensions.ExtendedKeyUsage, false,
                     new ExtendedKeyUsage(new DerObjectIdentifier[]
                     {
@@ -331,39 +339,18 @@ public static class CertificateBuilder
         return list;
     }
 
-    private static GeneralNames BuildServerSan(CertificateSpec spec)
-    {
-        var names = new List<GeneralName>
-        {
-            new GeneralName(GeneralName.DnsName, spec.CommonName)
-        };
-        if (!string.IsNullOrEmpty(spec.ServerIp))
-        {
-            names.Add(new GeneralName(GeneralName.IPAddress, spec.ServerIp));
-        }
-        return new GeneralNames(names.ToArray());
-    }
-
     private static X509Name BuildSubject(CertificateSpec spec) => spec.Purpose switch
     {
-        CertificatePurpose.RootCa => new X509Name($"CN={spec.CommonName}"),
-        CertificatePurpose.IntermediateCa => new X509Name($"CN={spec.CommonName}"),
-        CertificatePurpose.Server => new X509Name($"CN={spec.CommonName}"),
-        CertificatePurpose.Smime  => new X509Name(
-            $"CN={spec.CommonName},C=US,ST=Georgia,L=Atlanta,O=Soverance Studios,OU=Information"),
+        CertificatePurpose.RootCa or CertificatePurpose.IntermediateCa or CertificatePurpose.Server =>
+            SubjectNames.Build((X509Name.CN, spec.CommonName)),
+        CertificatePurpose.Smime => string.IsNullOrEmpty(spec.Organization)
+            ? SubjectNames.Build((X509Name.CN, spec.CommonName))
+            : SubjectNames.Build((X509Name.CN, spec.CommonName), (X509Name.O, spec.Organization)),
         CertificatePurpose.CodeSigning => string.IsNullOrEmpty(spec.Organization)
-            ? new X509Name(
-                new List<DerObjectIdentifier>
-                {
-                    X509Name.CN, X509Name.C, X509Name.ST, X509Name.L, X509Name.O, X509Name.OU
-                },
-                new List<string>
-                {
-                    spec.CommonName, "US", "Georgia", "Atlanta", "Soverance Studios", "Information"
-                })
-            : new X509Name(
-                new List<DerObjectIdentifier> { X509Name.CN, X509Name.O },
-                new List<string> { spec.CommonName, spec.Organization }),
+            ? SubjectNames.Build(
+                (X509Name.CN, spec.CommonName), (X509Name.C, "US"), (X509Name.ST, "Georgia"),
+                (X509Name.L, "Atlanta"), (X509Name.O, "Soverance Studios"), (X509Name.OU, "Information"))
+            : SubjectNames.Build((X509Name.CN, spec.CommonName), (X509Name.O, spec.Organization)),
         _ => throw new ArgumentOutOfRangeException(nameof(spec))
     };
 
@@ -385,21 +372,56 @@ public static class CertificateBuilder
                 "S/MIME certificates require an email address.", nameof(spec));
         }
 
-        if (spec.Purpose == CertificatePurpose.IntermediateCa)
-        {
-            if (spec.Issuer is null)
-                throw new ArgumentException(
-                    "Intermediate CA certificates require an issuing CA.", nameof(spec));
+        if (spec.Purpose == CertificatePurpose.IntermediateCa && spec.Issuer is null)
+            throw new ArgumentException(
+                "Intermediate CA certificates require an issuing CA.", nameof(spec));
 
-            var constraints = spec.Issuer.Certificate.Extensions
-                .OfType<X509BasicConstraintsExtension>().SingleOrDefault();
-            if (constraints is null || !constraints.CertificateAuthority)
+        if (spec.Issuer is not null)
+        {
+            ValidateIssuer(spec.Purpose, spec.Issuer, spec.Signer is HybridSigner);
+
+            // Issuer = subject marks a certificate as self-signed: chain building would stop at it.
+            if (BuildSubject(spec).Equivalent(DotNetUtilities.FromX509Certificate(spec.Issuer.Certificate).SubjectDN))
                 throw new ArgumentException(
-                    $"Issuer '{spec.Issuer.Certificate.Subject}' is not a CA certificate.", nameof(spec));
-            if (constraints.HasPathLengthConstraint && constraints.PathLengthConstraint == 0)
-                throw new ArgumentException(
-                    $"Issuer '{spec.Issuer.Certificate.Subject}' has path length 0 and cannot issue another CA. " +
-                    "Certifactory supports two-tier hierarchies: issue intermediates from a root CA.", nameof(spec));
+                    $"The certificate can't have the same name as its issuer, '{spec.Issuer.Certificate.Subject}'.", nameof(spec));
         }
     }
+
+    /// <summary>
+    /// Throws unless <paramref name="issuer"/> may sign this kind of certificate. Public so
+    /// commands can refuse a wrong issuer before generating a key.
+    /// </summary>
+    public static void ValidateIssuer(CertificatePurpose purpose, IssuerInfo issuer, bool hybridSubject)
+    {
+        var name = issuer.Certificate.Subject;
+        var constraints = issuer.Certificate.Extensions.OfType<X509BasicConstraintsExtension>().SingleOrDefault();
+        if (constraints is null || !constraints.CertificateAuthority)
+            throw new ArgumentException($"Issuer '{name}' is not a CA certificate.", nameof(issuer));
+
+        var now = DateTime.UtcNow;
+        if (issuer.Certificate.NotAfter.ToUniversalTime() <= now)
+            throw new ArgumentException(
+                $"Issuer '{name}' expired on {issuer.Certificate.NotAfter.ToUniversalTime():yyyy-MM-dd}.", nameof(issuer));
+        if (issuer.Certificate.NotBefore.ToUniversalTime() > now)
+            throw new ArgumentException(
+                $"Issuer '{name}' is not valid until {issuer.Certificate.NotBefore.ToUniversalTime():yyyy-MM-dd}.", nameof(issuer));
+
+        var usage = issuer.Certificate.Extensions.OfType<X509KeyUsageExtension>().SingleOrDefault();
+        if (usage is not null && !usage.KeyUsages.HasFlag(X509KeyUsageFlags.KeyCertSign))
+            throw new ArgumentException(
+                $"Issuer '{name}' may not sign certificates (its key usage lacks keyCertSign).", nameof(issuer));
+
+        if (purpose == CertificatePurpose.IntermediateCa
+            && constraints.HasPathLengthConstraint && constraints.PathLengthConstraint == 0)
+            throw new ArgumentException(
+                $"Issuer '{name}' has path length 0 and cannot issue another CA. " +
+                "Certifactory supports two-tier hierarchies: issue intermediates from a root CA.", nameof(issuer));
+
+        if (hybridSubject && issuer.Signer is not HybridSigner)
+            throw HybridIssuerRequired();
+    }
+
+    private static InvalidOperationException HybridIssuerRequired() => new(
+        "Hybrid certificates require a hybrid issuer CA. " +
+        "Issue this certificate from a CA that was generated with --algorithm hybrid.");
 }

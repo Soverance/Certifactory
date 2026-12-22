@@ -25,6 +25,7 @@ namespace Certifactory.Tests.Scan.Tls;
 /// names another host. The server records the SNI it is offered, which proves the
 /// split (TCP to the override, SNI from the target).
 /// </summary>
+[Collection(NetworkTests.Name)]
 public sealed class ConnectToProbeTests : IDisposable
 {
     private readonly X509Certificate2 _serverCert;

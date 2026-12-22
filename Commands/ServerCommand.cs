@@ -6,23 +6,26 @@
 namespace Soverance.Certifactory.Commands;
 
 using System.CommandLine;
-using System.Security.Cryptography.X509Certificates;
 
 public static class ServerCommand
 {
     public static Command Build()
     {
         var nameArg = new Argument<string>("certificateName") { Description = "CN / DNS name for the server." };
-        var passArg = new Argument<string>("certificatePassword") { Description = "Password to secure the PFX." };
+        var passArg = IssueSupport.PasswordArgument("certificatePassword", "Password to secure the PFX.");
         var ipArg = new Argument<string>("serverIP") { Description = "Server IP address for SAN (may be empty)." };
         var caArg = new Argument<string>("rootCA") { Description = "Absolute path to the issuing CA PFX (a root, or an intermediate from `intermediate`)." };
-        var caPassArg = new Argument<string>("rootCAPassword") { Description = "Password for the issuing CA PFX." };
+        var caPassArg = IssueSupport.PasswordArgument("rootCAPassword", "Password for the issuing CA PFX.");
         var dirArg = new Argument<string>("exportDirectory") { Description = "Directory where the PFX will be written." };
 
-        var algoOpt = new Option<string>("--algorithm")
+        var algoOpt = IssueSupport.AlgorithmOption();
+        var forceOpt = OutputFiles.ForceOption();
+
+        var sanOpt = new Option<string[]>("--san")
         {
-            Description = $"Signing algorithm for the leaf cert. Supported: {string.Join(", ", Pq.SignerFactory.SupportedAlgorithms)}. Default: {Pq.KnownAlgorithms.Rsa4096}. (CA's algorithm is detected from the loaded PFX.)",
-            DefaultValueFactory = _ => Pq.KnownAlgorithms.Rsa4096,
+            Description = "Extra DNS name (wildcards allowed) or IP address for the SAN. Repeat for more than one.",
+            Arity = ArgumentArity.ZeroOrMore,
+            AllowMultipleArgumentsPerToken = false
         };
 
         var cmd = new Command("server", "Generate a server certificate signed by a root or intermediate CA.");
@@ -33,35 +36,32 @@ public static class ServerCommand
         cmd.Add(caPassArg);
         cmd.Add(dirArg);
         cmd.Add(algoOpt);
+        cmd.Add(forceOpt);
+        cmd.Add(sanOpt);
 
         cmd.SetAction(parseResult =>
         {
             var name = parseResult.GetValue(nameArg)!;
-            var pwd = parseResult.GetValue(passArg)!;
+            var force = parseResult.GetValue(forceOpt);
             var ip = parseResult.GetValue(ipArg)!;
-            var ca = parseResult.GetValue(caArg)!;
-            var caPwd = parseResult.GetValue(caPassArg)!;
-            var dir = parseResult.GetValue(dirArg)!;
-            var algo = parseResult.GetValue(algoOpt)!;
+            var sans = parseResult.GetValue(sanOpt) ?? Array.Empty<string>();
 
-            Common.EnsureDirectoryExists(dir);
+            // Fail on a mistyped name before generating anything.
+            Pq.SubjectNames.ServerSan(name, ip, sans);
 
-            var caCert = Pq.PfxExporter.LoadCertificate(ca, caPwd);   // public cert only; keys come from BouncyCastle
-            var caSigner = Common.LoadCaSigner(caCert, ca, caPwd);
+            var path = IssueSupport.OutputPath(
+                parseResult.GetValue(dirArg)!, name, force, issuerPath: parseResult.GetValue(caArg)!);
+            var pwd = PasswordInput.Resolve(parseResult.GetValue(passArg)!, "new certificate's password", isNew: true);
+            var caPwd = PasswordInput.Resolve(parseResult.GetValue(caPassArg)!, "issuing CA's password");
+            var (issuer, algo) = IssueSupport.LoadIssuer(
+                parseResult.GetValue(caArg)!, caPwd, Pq.CertificatePurpose.Server, parseResult.GetValue(algoOpt));
 
-            var leafSigner = Pq.SignerFactory.Create(algo);
-            leafSigner.GenerateKeyPair();
-            var (cert, pfxBytes) = Pq.CertificateBuilder.BuildCertificateWithPfx(new Pq.CertificateSpec(
-                Pq.CertificatePurpose.Server, name, pwd, leafSigner,
+            IssueSupport.Issue(algo, path, force, signer => new Pq.CertificateSpec(
+                Pq.CertificatePurpose.Server, name, pwd, signer,
                 ServerIp: ip,
                 EmailAddress: null,
-                Issuer: new Pq.IssuerInfo(caCert, caSigner)));
-
-            Console.WriteLine($"Algorithm = {algo}");
-            Console.WriteLine("Certificate Thumbprint = " + cert.Thumbprint);
-            string path = Path.Combine(dir, name + ".pfx");
-            File.WriteAllBytes(path, pfxBytes);
-            Console.WriteLine("Certificate exported to " + path);
+                Issuer: issuer,
+                SubjectAltNames: sans));
         });
 
         return cmd;

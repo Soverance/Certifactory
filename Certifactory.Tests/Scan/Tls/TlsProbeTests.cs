@@ -18,6 +18,7 @@ using Xunit;
 
 namespace Certifactory.Tests.Scan.Tls;
 
+[Collection(NetworkTests.Name)]
 public class TlsProbeTests
 {
     [Fact]
@@ -34,11 +35,19 @@ public class TlsProbeTests
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
 
+        // The hybrid-only first handshake may fail against this server; the classical one follows.
         var serverTask = Task.Run(async () =>
         {
-            using var client = await listener.AcceptTcpClientAsync();
-            using var ssl = new SslStream(client.GetStream(), false);
-            await ssl.AuthenticateAsServerAsync(serverCert);
+            for (int i = 0; i < 2; i++)
+            {
+                try
+                {
+                    using var client = await listener.AcceptTcpClientAsync();
+                    using var ssl = new SslStream(client.GetStream(), false);
+                    await ssl.AuthenticateAsServerAsync(serverCert);
+                }
+                catch { }
+            }
         });
 
         try
@@ -60,7 +69,7 @@ public class TlsProbeTests
     [Fact]
     public void Tls12_only_server_is_reported_as_reachable_via_classical_fallback()
     {
-        // Attempt #1 in TlsProbe is TLS-1.3-only, so a live TLS-1.2-only server
+        // The first handshake in TlsProbe is TLS-1.3-only (hybrid groups), so a live TLS-1.2-only server
         // (no 1.3, no hybrid HelloRetryRequest) must fall through to the classical
         // fallback attempt and still be reported as reachable (B1 regression test).
         var (cert, pfxBytes) = CertificateBuilder.BuildCertificateWithPfx(new CertificateSpec(
@@ -106,6 +115,7 @@ public class TlsProbeTests
 
             result.Succeeded.Should().BeTrue(result.FailureReason);
             result.TlsVersion.Should().Contain("1.2");
+            if (result.CipherSuite!.StartsWith("TLS_ECDHE_")) result.KexGroup.Should().NotBeNullOrEmpty();
             result.Chain.Should().NotBeEmpty();
         }
         finally

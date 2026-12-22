@@ -13,22 +13,23 @@
 [![License: MIT](https://img.shields.io/github/license/Soverance/Certifactory)](LICENSE)
 [![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
 
-- **Post-quantum certificates:** ML-DSA-65 and ML-DSA-87 (FIPS 204, the standardized form of CRYSTALS-Dilithium) and SLH-DSA-SHA2-256s (FIPS 205, the standardized form of SPHINCS+).
-- **Hybrid certificates:** RSA-4096 + ML-DSA-65 dual-signature certificates built with the ITU-T X.509 alternative-signature extensions, sometimes called "Catalyst" certificates. Legacy clients validate the RSA signature and ignore the rest; PQ-aware clients can validate both.
+- **Post-quantum certificates:** ML-DSA-87 and ML-DSA-65 (FIPS 204, the standardized form of CRYSTALS-Dilithium) and SLH-DSA-SHA2-256s (FIPS 205, the standardized form of SPHINCS+).
+- **Hybrid certificates:** RSA-4096 + ML-DSA-87 dual-signature certificates built with the ITU-T X.509 alternative-signature extensions, sometimes called "Catalyst" certificates. Legacy clients validate the RSA signature and ignore the rest; PQ-aware clients can validate both.
 - **A complete private PKI:** root CA → intermediate (issuing) CA → TLS server, S/MIME and code-signing certificates, including Authenticode. Leaf bundles carry their intermediate, so servers can present the full chain.
-- **Cryptographic inventory (CBOM):** `scan` covers files, keystores and OS certificate stores. `tls-scan` covers live TLS endpoints and detects hybrid post-quantum key exchange (X25519MLKEM768, i.e. ML-KEM). Every algorithm is classified as quantum-vulnerable, hybrid or quantum-safe, and tagged with the hardness assumption it relies on.
+- **Cryptographic inventory (CBOM):** `scan` covers files, keystores and OS certificate stores. `tls-scan` covers live TLS endpoints and detects post-quantum key exchange (ML-KEM, on its own or in a hybrid such as X25519MLKEM768). Every algorithm is classified as quantum-vulnerable, hybrid or quantum-safe, and tagged with the hardness assumption it relies on.
 - **Risk scoring and remediation:** an A–F grade per asset and for the whole inventory, weighted toward harvest-now-decrypt-later exposure, with an optional Mosca time horizon and a CI gate. `remediate` turns the findings into reissue commands.
+- **Compared with NSA's CNSA suites:** every certificate and endpoint is rated against CNSA 2.0 and 1.0, the algorithm lists in NSA's December 2026 post-quantum advisory. See [docs/cnsa.md](docs/cnsa.md).
 
 ## Quickstart
 
 ```bash
-# A post-quantum PKI: ML-DSA-87 root -> ML-DSA-65 issuing CA -> TLS server certificate
+# A post-quantum PKI: ML-DSA-87 root -> issuing CA -> TLS server certificate (each follows its CA)
 certifactory ca "Example Root CA" RootPass ./pki --algorithm ml-dsa-87
-certifactory intermediate "Example Issuing CA" IssuingPass "./pki/Example Root CA.pfx" RootPass ./pki --algorithm ml-dsa-65
-certifactory server www.example.com ServerPass 10.0.0.10 "./pki/Example Issuing CA.pfx" IssuingPass ./pki --algorithm ml-dsa-65
+certifactory intermediate "Example Issuing CA" IssuingPass "./pki/Example Root CA.pfx" RootPass ./pki
+certifactory server www.example.com ServerPass 10.0.0.10 "./pki/Example Issuing CA.pfx" IssuingPass ./pki
 
-# A hybrid RSA-4096 + ML-DSA-65 root CA that legacy clients still accept
-certifactory ca "Hybrid Root CA" RootPass ./pki --algorithm hybrid
+# The default: a hybrid RSA-4096 + ML-DSA-87 root CA that legacy clients still accept
+certifactory ca "Hybrid Root CA" RootPass ./pki
 
 # PEM files for nginx / Linux: certificate, full chain and private key
 certifactory export ./pki/www.example.com.pfx ServerPass ./pem
@@ -64,19 +65,22 @@ The full test suite runs on Windows x64 and Linux x64. Other platforms supported
 - **Hybrid certificates without hand-built ASN.1.** Creating ITU-T X.509 alternative-signature certificates normally means assembling the extensions yourself with a cryptography library. Here it is `--algorithm hybrid`.
 - **Pure managed code.** All cryptography runs through [Bouncy Castle for C#](https://www.bouncycastle.org/). Generating certificates needs no OpenSSL, liboqs or provider configuration. To verify ML-DSA or SLH-DSA certificates with OpenSSL itself, use OpenSSL 3.5 or newer.
 - **Safe to run on production hosts.** `scan` is read-only and offline. It never prompts for passwords and never writes private keys into a CBOM.
-- **Standards-based output.** CBOMs are CycloneDX 1.6 (ECMA-424), validated against the official schema in the test suite. PFX bundles are encrypted with AES-256 (PBES2). PEM keys use PKCS#1 (RSA) and PKCS#8 (ML-DSA, SLH-DSA).
+- **Standards-based output.** CBOMs are CycloneDX 1.6 (ECMA-424), validated against the official schema in the test suite. PFX bundles are encrypted with AES-256 (PBES2). PEM keys use PKCS#1 (RSA) and PKCS#8 (everything else).
 - **Open source** under the MIT license.
 
 ## Common questions
 
 **How do I generate an ML-DSA certificate?**
-`certifactory ca "My Root CA" <password> ./out --algorithm ml-dsa-65` (or `ml-dsa-87`) creates an ML-DSA root CA. Issue certificates from it with `intermediate`, `server`, `smime` or `codesign`, each of which takes `--algorithm` for the new certificate's key.
+`certifactory ca "My Root CA" <password> ./out --algorithm ml-dsa-87` creates an ML-DSA root CA. Certificates you issue from it with `intermediate`, `server`, `smime` or `codesign` are ML-DSA-87 too, unless `--algorithm` says otherwise.
 
 **How do I create a hybrid RSA + ML-DSA certificate?**
-Use `--algorithm hybrid` on `ca`. Certificates issued from a hybrid CA with `--algorithm hybrid` carry both an RSA and an ML-DSA signature. Hybrid certificates require a hybrid issuer.
+Run `ca` without `--algorithm`, or with `--algorithm hybrid`. Certificates issued from a hybrid CA are hybrid by default and carry both an RSA and an ML-DSA signature. Hybrid certificates require a hybrid issuer.
 
 **Are these the same as IETF composite signatures?**
 No. Certifactory's hybrid certificates use the ITU-T X.509 (10/2019) alternative-signature extensions: `subjectAltPublicKeyInfo` (2.5.29.72), `altSignatureAlgorithm` (2.5.29.73) and `altSignatureValue` (2.5.29.74). The classical signature stays in the standard fields, and the post-quantum signature rides in non-critical extensions. IETF composite signatures instead combine both keys and signatures into a single composite algorithm, and Certifactory does not produce them.
+
+**Does Certifactory follow NSA's CNSA 2.0?**
+`--algorithm ml-dsa-87` uses its signature algorithm at every level. The default, `hybrid`, pairs ML-DSA-87 with classical RSA for clients that aren't ready. `certifactory scan ./certs | certifactory risk --require-cnsa 2.0` fails if anything falls short. This compares algorithms; it isn't an NSA approval or a compliance statement. Details: [docs/cnsa.md](docs/cnsa.md).
 
 **How do I generate a CBOM (cryptographic bill of materials)?**
 `certifactory scan <paths> --output cbom.json` for certificate files and keystores (add `--system-stores` for the OS certificate stores), or `certifactory tls-scan host:443 --output cbom.json` for live endpoints. The output is a CycloneDX 1.6 CBOM.
@@ -92,11 +96,28 @@ Yes. OpenSSL 3.5+ verifies ML-DSA and SLH-DSA certificate chains and reads the e
 
 ## Output formats
 
-- **PFX:** every generated certificate is written as a password-protected PFX bundle, ready to import into Windows certificate stores. Both the private key and the certificates inside are encrypted with PBES2 / AES-256-CBC (PBKDF2-HMAC-SHA256); the legacy RC2 / 3DES PKCS#12 schemes are not used.
+- **PFX:** every generated certificate is written as a password-protected PFX bundle, ready to import into Windows certificate stores. Both the private key and the certificates inside are encrypted with PBES2 / AES-256-CBC (PBKDF2-HMAC-SHA384, 100,000 rounds), and the password check uses SHA-384 with as many rounds; the legacy RC2 / 3DES PKCS#12 schemes are not used.
 - **PEM:** `export` converts a PFX into PEM files for Linux: the certificate, a full chain for nginx-style `ssl_certificate`, and the private key (for hybrid certificates, also the ML-DSA alt key).
 - **CBOM:** `scan` and `tls-scan` emit CycloneDX 1.6 JSON to standard output or `--output`.
 
 All commands that accept an `exportDirectory` parameter create the directory if it does not exist.
+
+## Passwords
+
+A password typed on the command line ends up in shell history and is visible in process listings. Every password argument therefore also accepts:
+
+| Value | Meaning |
+|---|---|
+| `-` | Ask for it without echoing (twice for a new password). If input is piped, read one line of standard input (UTF-8) per password, in argument order. |
+| `file:PATH` | Read it from a file. Only the line ending at the end is ignored. |
+| `env:NAME` | Read it from an environment variable. |
+| `pass:TEXT` | Use `TEXT` as it is, for a password that is `-` or starts with one of these prefixes. |
+
+Anything else is taken as the password itself. New files must have a non-empty password.
+
+```bash
+certifactory server web.example.com - 10.0.0.7 ./pki/root.pfx file:/run/secrets/root-pw ./pki
+```
 
 ## Algorithm options
 
@@ -104,15 +125,27 @@ The `ca`, `intermediate`, `server`, `smime`, and `codesign` commands accept an `
 
 | Value | Description | When to use |
 |---|---|---|
-| `rsa-4096` (default) | Classical RSA-4096 with SHA-256 | Maximum compatibility — every existing client trusts it |
-| `ml-dsa-65` | FIPS 204 ML-DSA-65 (formerly CRYSTALS-Dilithium; lattice-based, NIST category 3) | Internal-only deployments where you control all clients and want pure PQC |
-| `ml-dsa-87` | FIPS 204 ML-DSA-87 (lattice-based, NIST category 5 — the highest) | Long-lived root CAs: the strongest ML-DSA parameter set for ~1.3 KB more per signature (4,627 vs 3,309 bytes) |
+| `hybrid` | RSA-4096 primary (SHA-384) + ML-DSA-87 alternative signature (ITU-T X.509 alt-signature extensions, a.k.a. "Catalyst") | Production deployments — legacy clients see classical RSA, PQ-aware clients can validate the alt chain |
+| `ml-dsa-87` | FIPS 204 ML-DSA-87 (formerly CRYSTALS-Dilithium; lattice-based, NIST category 5 — the highest) | Deployments where you control all clients and want pure PQC. The only general-purpose signature in NSA's CNSA 2.0 |
+| `ml-dsa-65` | FIPS 204 ML-DSA-65 (lattice-based, NIST category 3) | As above where ~1.3 KB less per signature matters (3,309 vs 4,627 bytes) and CNSA 2.0 doesn't |
 | `slh-dsa-256s` | FIPS 205 SLH-DSA-SHA2-256s (formerly SPHINCS+; hash-based) | Long-lived offline root CAs where signature size (29,792 bytes on every cert it signs) doesn't matter and conservative, lattice-free security assumptions are paramount |
-| `hybrid` | RSA-4096 primary + ML-DSA-65 alternative signature (ITU-T X.509 alt-signature extensions, a.k.a. "Catalyst") | Production deployments — legacy clients see classical RSA, PQ-aware clients can validate the alt chain |
+| `rsa-4096` | Classical RSA-4096 with SHA-384 | Clients that can't handle anything else. Not quantum-safe |
+| `ecdsa-p384` | Classical ECDSA on P-384 with SHA-384 | As `rsa-4096`, with much smaller keys and signatures. Not quantum-safe |
+
+**Without `--algorithm`,** `ca` creates a `hybrid` root, and the other commands use what suits the issuing CA:
+
+| Issuing CA | Default |
+|---|---|
+| `hybrid` | `hybrid` |
+| `ml-dsa-87`, `ml-dsa-65`, `slh-dsa-256s` | `ml-dsa-87` |
+| `rsa-4096` | `rsa-4096`, with a note that a classical CA can't issue a quantum-safe certificate |
+| `ecdsa-p384` | `ecdsa-p384`, with the same note |
+
+The command prints the algorithm it used. Earlier versions always defaulted to `rsa-4096`; scripts that depend on it should pass `--algorithm rsa-4096`.
 
 **Hybrid certificates** use non-critical X.509 extensions (`subjectAltPublicKeyInfo` 2.5.29.72, `altSignatureAlgorithm` 2.5.29.73, `altSignatureValue` 2.5.29.74) to embed a second signature alongside the classical one. Verifiers that don't understand these extensions ignore them and validate the cert as a normal RSA chain. Verifiers that do understand them can additionally validate the post-quantum alt chain.
 
-When issuing a certificate from a CA (`intermediate`, `server`, `smime`, `codesign`), the new certificate's own key algorithm is determined by `--algorithm`. The CA's algorithm is auto-detected from the loaded CA PFX's key, and the CA signs with it. Pass a hybrid CA and the certificate will be signed with hybrid two-pass TBS construction. Algorithms may differ between tiers, e.g. an `ml-dsa-87` root signing an `ml-dsa-65` intermediate.
+When issuing a certificate from a CA (`intermediate`, `server`, `smime`, `codesign`), the new certificate's own key algorithm is determined by `--algorithm` (or the default above). The CA's algorithm is auto-detected from the loaded CA PFX's key, and the CA signs with it. Pass a hybrid CA and the certificate will be signed with hybrid two-pass TBS construction. Algorithms may differ between tiers, e.g. an `ml-dsa-87` root signing an `ml-dsa-65` intermediate.
 
 ## Commands
 
@@ -120,7 +153,7 @@ When issuing a certificate from a CA (`intermediate`, `server`, `smime`, `codesi
 <summary><strong>ca</strong> — Generate Root CA Certificate</summary>
 
 ```
-certifactory ca <certificateName> <certificatePassword> <exportDirectory> [--algorithm <name>]
+certifactory ca <certificateName> <certificatePassword> <exportDirectory> [--algorithm <name>] [--force]
 ```
 
 | Parameter | Description |
@@ -128,7 +161,8 @@ certifactory ca <certificateName> <certificatePassword> <exportDirectory> [--alg
 | `certificateName` | The certificate name for the root CA, i.e. `"encryption.soverance.com"`. |
 | `certificatePassword` | The password used to secure the resulting PFX bundle. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
-| `--algorithm` | (Optional) Signing algorithm: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. See [Algorithm options](#algorithm-options). |
+| `--algorithm` | (Optional) Signing algorithm: `hybrid` (default), `ml-dsa-87`, `ml-dsa-65`, `slh-dsa-256s`, `rsa-4096`, `ecdsa-p384`. See [Algorithm options](#algorithm-options). |
+| `--force` | (Optional) Overwrite an existing PFX of the same name. Without it, an existing file is an error. |
 
 On Windows, install in the **Trusted Root Certification Authority** certificate store.
 
@@ -140,7 +174,7 @@ On Windows, install in the **Trusted Root Certification Authority** certificate 
 <summary><strong>intermediate</strong> — Generate Intermediate CA Certificate</summary>
 
 ```
-certifactory intermediate <certificateName> <certificatePassword> <rootCA> <rootCAPassword> <exportDirectory> [--algorithm <name>]
+certifactory intermediate <certificateName> <certificatePassword> <rootCA> <rootCAPassword> <exportDirectory> [--algorithm <name>] [--force]
 ```
 
 | Parameter | Description |
@@ -150,7 +184,8 @@ certifactory intermediate <certificateName> <certificatePassword> <rootCA> <root
 | `rootCA` | The path of the root CA PFX that will sign this intermediate. |
 | `rootCAPassword` | The password for the root CA PFX. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
-| `--algorithm` | (Optional) Algorithm for the intermediate's own key: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. The root's algorithm is auto-detected from its PFX. |
+| `--algorithm` | (Optional) Algorithm for the intermediate's own key: `hybrid`, `ml-dsa-87`, `ml-dsa-65`, `slh-dsa-256s`, `rsa-4096`, `ecdsa-p384`. Default: whatever suits the issuing CA; see [Algorithm options](#algorithm-options). |
+| `--force` | (Optional) Overwrite an existing PFX of the same name. Without it, an existing file is an error. |
 
 Two-tier only: the intermediate gets path length 0, so it issues `server` / `smime` / `codesign` certificates but not further CAs. It's valid for 10 years, never past its root. Leaves issued from an intermediate carry its certificate in their PFX, so servers can present the full chain.
 
@@ -164,18 +199,20 @@ On Windows, install in the **Intermediate Certification Authorities** certificat
 <summary><strong>server</strong> — Generate Server Certificate</summary>
 
 ```
-certifactory server <certificateName> <certificatePassword> <serverIP> <rootCA> <rootCAPassword> <exportDirectory> [--algorithm <name>]
+certifactory server <certificateName> <certificatePassword> <serverIP> <rootCA> <rootCAPassword> <exportDirectory> [--algorithm <name>] [--san <name>]... [--force]
 ```
 
 | Parameter | Description |
 |---|---|
 | `certificateName` | The certificate name for the server application, i.e. `"soverance.com"`. |
 | `certificatePassword` | The password used to secure the resulting PFX bundle. |
-| `serverIP` | The IP address of the server where this certificate will be installed. |
+| `serverIP` | The IP address of the server where this certificate will be installed. Pass `""` for none. |
 | `rootCA` | The absolute path of the issuing CA PFX that will sign this certificate: a root from `ca`, or an intermediate from `intermediate` (whose certificate is then bundled into this PFX). |
 | `rootCAPassword` | The password used to secure the Root CA PFX file. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
-| `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm options](#algorithm-options). |
+| `--algorithm` | (Optional) Algorithm for the certificate's own key: `hybrid`, `ml-dsa-87`, `ml-dsa-65`, `slh-dsa-256s`, `rsa-4096`, `ecdsa-p384`. Default: whatever suits the issuing CA. See [Algorithm options](#algorithm-options). |
+| `--san` | (Optional, repeatable) An extra DNS name (wildcards allowed) or IP address the certificate is valid for. |
+| `--force` | (Optional) Overwrite an existing PFX of the same name. Without it, an existing file is an error. |
 
 [Full documentation](docs/server.md)
 
@@ -185,7 +222,7 @@ certifactory server <certificateName> <certificatePassword> <serverIP> <rootCA> 
 <summary><strong>smime</strong> — Generate S/MIME Certificate</summary>
 
 ```
-certifactory smime <certificateName> <certificatePassword> <userEmail> <rootCA> <rootCAPassword> <exportDirectory> [--algorithm <name>]
+certifactory smime <certificateName> <certificatePassword> <userEmail> <rootCA> <rootCAPassword> <exportDirectory> [--algorithm <name>] [--org <name>] [--force]
 ```
 
 | Parameter | Description |
@@ -196,7 +233,9 @@ certifactory smime <certificateName> <certificatePassword> <userEmail> <rootCA> 
 | `rootCA` | The absolute path of the issuing CA PFX that will sign this certificate: a root from `ca`, or an intermediate from `intermediate` (whose certificate is then bundled into this PFX). |
 | `rootCAPassword` | The password used to secure the Root CA PFX file. |
 | `exportDirectory` | The directory where the resulting PFX file will be exported. |
-| `--algorithm` | (Optional) Signing algorithm for the leaf cert: `rsa-4096` (default), `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-256s`, `hybrid`. The CA's algorithm is auto-detected from the loaded PFX. See [Algorithm options](#algorithm-options). |
+| `--algorithm` | (Optional) Algorithm for the certificate's own key: `hybrid`, `ml-dsa-87`, `ml-dsa-65`, `slh-dsa-256s`, `rsa-4096`, `ecdsa-p384`. Default: whatever suits the issuing CA. See [Algorithm options](#algorithm-options). |
+| `--org` | (Optional) Organization (`O=`) to add to the subject. When omitted, the subject is the certificate name only. |
+| `--force` | (Optional) Overwrite an existing PFX of the same name. Without it, an existing file is an error. |
 
 On Windows, install in the **Trusted People** and user's **Personal** certificate stores.
 
@@ -226,7 +265,7 @@ Displays certificate details (subject, thumbprint, issuer, validity dates) if th
 <summary><strong>export</strong> — Export PEM Encoded Files</summary>
 
 ```
-certifactory export <certificatePfx> <certificatePassword> <exportDirectory>
+certifactory export <certificatePfx> <certificatePassword> <exportDirectory> [--force]
 ```
 
 | Parameter | Description |
@@ -234,6 +273,7 @@ certifactory export <certificatePfx> <certificatePassword> <exportDirectory>
 | `certificatePfx` | The absolute path to a password-protected PFX certificate bundle. |
 | `certificatePassword` | The password used to secure the PFX certificate bundle. |
 | `exportDirectory` | The directory where the resulting PEM files will be exported. |
+| `--force` | (Optional) Overwrite existing files. Without it, if any output file exists, nothing is written. |
 
 Exports `.cer`, `.crt.pem`, `.fullchain.pem` (certificate + issuing intermediate, in chain order, for nginx-style `ssl_certificate`), and `.key.pem` files for use on Linux systems. Works for every algorithm Certifactory generates. RSA keys are written as PKCS#1 (same format as before); ML-DSA / SLH-DSA keys as PKCS#8. Hybrid certificates also get `.alt.key.pem`, the ML-DSA alt key.
 
@@ -252,11 +292,13 @@ Walks the given files/directories (and, with `--system-stores`, OS certificate s
 
 | Parameter | Description |
 |---|---|
-| `paths...` | (Optional) One or more files or directories to scan. Recognizes `.pem`, `.crt`, `.cer`, `.der`, `.pfx`, `.p12`; directories are walked recursively. |
+| `paths...` | (Optional) One or more files or directories to scan. Recognizes `.pem`, `.crt`, `.cer`, `.der`, `.p7b`, `.p7c`, `.pfx`, `.p12`; directories are walked recursively, and unreadable ones are skipped with a warning. Required unless `--system-stores` is given. |
 | `--output` | (Optional) Write the CBOM JSON to this file instead of standard output. |
 | `--pfx-password-file` | (Optional) Path to a file holding the password for encrypted PFX/P12 keystores. Without it, encrypted keystores are skipped with a warning (never a prompt). |
 | `--system-stores` | (Optional) Also scan OS certificate stores — the Windows certificate stores (CurrentUser + LocalMachine: Personal, Trusted Root, Intermediate, Trusted People) or, on non-Windows systems, the well-known PEM directories. |
 | `--summary` | (Optional) Print a post-quantum readiness summary table to stderr (stdout stays pure CBOM JSON), including how many certificates depend on each [algorithm family](#algorithm-families). |
+
+Exit codes: `0` success (warnings included), `1` nothing to scan, or no certificate found because inputs were missing or unreadable.
 
 The emitted CBOM validates against the CycloneDX 1.6 schema and is consumable by any CycloneDX 1.6-aware tool. Every algorithm in it is tagged with the hardness assumption it rests on — see [Algorithm families](#algorithm-families).
 
@@ -275,13 +317,15 @@ Probes TLS endpoints over the network to inventory negotiated protocol parameter
 
 | Parameter | Description |
 |---|---|
-| `targets...` | (Optional) TLS endpoints as `host:port` pairs (e.g., `example.com:443`, `api.example.com:8443`). Zero or more may be provided; if none (and no `--targets-file`), the command emits an empty CBOM rather than erroring. |
+| `targets...` | (Optional) TLS endpoints as `host:port` pairs (e.g., `example.com:443`, `api.example.com:8443`). Required unless `--targets-file` is given. |
 | `--targets-file` | (Optional) Path to a file with one `host:port` target per line. Empty lines and lines starting with `#` (comments) are ignored. |
 | `--output` | (Optional) Write the CBOM JSON to this file instead of standard output. |
 | `--summary` | (Optional) Print a post-quantum readiness summary table to stderr (stdout stays pure CBOM JSON), including how many certificates and endpoints depend on each [algorithm family](#algorithm-families). |
-| `--timeout` | (Optional) Per-target handshake timeout in seconds (default 10). |
-| `--concurrency` | (Optional) Maximum concurrent handshakes (default 8). |
+| `--timeout` | (Optional) Time limit in seconds for each connection attempt, TCP connect and TLS handshake together (default 10). A target gets up to four attempts. |
+| `--concurrency` | (Optional) Maximum number of targets probed at the same time (default 8). |
 | `--connect-to` | (Optional, repeatable) `HOST:PORT:CONNECT_HOST:CONNECT_PORT`, as in curl: dial a different address for matching targets while still sending `HOST` as SNI. Use it to scan an origin server behind a CDN, e.g. through an ssh port-forward. Redirected endpoints get their own CBOM identity (`…@CONNECT_HOST:CONNECT_PORT`). |
+
+Exit codes: `0` at least one target scanned (failures are warnings), `1` no targets given or none could be scanned.
 
 [Full documentation](docs/tls-scan.md)
 
@@ -291,7 +335,7 @@ Probes TLS endpoints over the network to inventory negotiated protocol parameter
 <summary><strong>risk</strong> — Score a CBOM for Post-Quantum Risk</summary>
 
 ```
-certifactory risk [--input <cbom.json>] [--format table|json] [--report <path.md>] [--top <N>] [--quantum-year <YYYY>] [--data-shelf-life <years>] [--migration-time <years>] [--fail-over <score>]
+certifactory risk [--input <cbom.json>] [--format table|json] [--report <path.md>] [--top <N>] [--quantum-year <YYYY>] [--data-shelf-life <years>] [--migration-time <years>] [--fail-over <score>] [--require-cnsa 1.0|2.0]
 ```
 
 Consumes a CycloneDX 1.6 CBOM (from `scan`, `tls-scan`, or any other CycloneDX-1.6-conformant source) and produces a prioritized post-quantum risk assessment: a 0–100 score per certificate/TLS endpoint that rolls up into an A–F inventory grade. Reads stdin by default, so `certifactory scan ./certs | certifactory risk` works out of the box.
@@ -301,11 +345,12 @@ Consumes a CycloneDX 1.6 CBOM (from `scan`, `tls-scan`, or any other CycloneDX-1
 | `--input` | (Optional) Read the CBOM from this file instead of stdin. |
 | `--format` | (Optional) Console output: `table` (default) or `json`. |
 | `--report` | (Optional) Also write a shareable Markdown risk report to this path. |
-| `--top` | (Optional) Limit the prioritized asset list to the N highest-risk assets. Default: 20. |
+| `--top` | (Optional) Limit the prioritized asset list to the N highest-risk assets. At least 1. Default: 20. |
 | `--quantum-year`, `--data-shelf-life`, `--migration-time` | (Optional) Mosca time-horizon override for the validity factor. See [Post-quantum risk scoring](#post-quantum-risk-scoring). |
 | `--fail-over` | (Optional) CI gate: exit code 2 if the inventory score exceeds this value. |
+| `--require-cnsa` | (Optional) CI gate: exit code 2 if any asset falls short of NSA's CNSA `1.0` or `2.0` suite, or if there is nothing to check. See [docs/cnsa.md](docs/cnsa.md). |
 
-Exit codes: `0` success, `1` CBOM could not be parsed, `2` `--fail-over` threshold exceeded.
+Exit codes: `0` success, `1` no usable CBOM input or an invalid option, `2` a `--fail-over` or `--require-cnsa` gate failed.
 
 See [Post-quantum risk scoring](#post-quantum-risk-scoring) below for the complete scoring ruleset.
 
@@ -317,7 +362,7 @@ See [Post-quantum risk scoring](#post-quantum-risk-scoring) below for the comple
 <summary><strong>ssh</strong> — Generate SSH Keypair</summary>
 
 ```
-certifactory ssh <keyName> <comment> <exportDirectory>
+certifactory ssh <keyName> <comment> <exportDirectory> [--type rsa|ecdsa-p384|ed25519] [--force]
 ```
 
 | Parameter | Description |
@@ -325,8 +370,10 @@ certifactory ssh <keyName> <comment> <exportDirectory>
 | `keyName` | The name for the output key files (`keyName` and `keyName.pub`). |
 | `comment` | A comment embedded in the public key, typically `user@hostname`. |
 | `exportDirectory` | The directory where the resulting key files will be exported. |
+| `--type` | (Optional) `rsa` (4096-bit, default), `ecdsa-p384` or `ed25519`. |
+| `--force` | (Optional) Overwrite existing key files instead of stopping. |
 
-Generates a 4096-bit RSA SSH keypair in PKCS#1 PEM (private) and OpenSSH (public) formats. On Linux, remember to `chmod 600` the private key.
+Generates an SSH keypair without a passphrase. RSA private keys are PKCS#1 PEM, the others OpenSSH format; public keys are always OpenSSH format. On Linux and macOS the private key is created readable by its owner only.
 
 [Full documentation](docs/ssh.md)
 
@@ -336,7 +383,7 @@ Generates a 4096-bit RSA SSH keypair in PKCS#1 PEM (private) and OpenSSH (public
 <summary><strong>gpg</strong> — Generate GPG Keypair</summary>
 
 ```
-certifactory gpg <keyName> <userName> <email> <passphrase> <exportDirectory>
+certifactory gpg <keyName> <userName> <email> <passphrase> <exportDirectory> [--no-git-config] [--force]
 ```
 
 | Parameter | Description |
@@ -344,8 +391,10 @@ certifactory gpg <keyName> <userName> <email> <passphrase> <exportDirectory>
 | `keyName` | The name for the output key files (`keyName.gpg.pub` and `keyName.gpg.sec`). |
 | `userName` | The real name for the GPG User ID. Should match your GitHub display name. |
 | `email` | The email for the GPG User ID. Must match your GitHub account email. |
-| `passphrase` | The passphrase used to protect the private key. |
+| `passphrase` | The passphrase used to protect the private key. Use `-` to be prompted, `file:PATH` or `env:NAME` to keep it off the command line. |
 | `exportDirectory` | The directory where the resulting key files will be exported. |
+| `--no-git-config` | (Optional) Leave the global git configuration alone and print the commit-signing commands instead. |
+| `--force` | (Optional) Overwrite existing key files instead of stopping. |
 
 Generates a 4096-bit RSA GPG keypair for GitHub commit signing. If `gpg` is found in PATH, Certifactory will automatically import the key, configure gpg-agent for passphrase caching, and set up git for commit signing.
 
@@ -363,7 +412,7 @@ Generates a 4096-bit RSA GPG keypair for GitHub commit signing. If `gpg` is foun
 | `elliptic-curve-discrete-log` | ECDSA, EC keys, X25519 / P-curve key exchange |
 | `finite-field-discrete-log` | FFDHE key exchange |
 | `module-lattice` | ML-DSA, ML-KEM |
-| `hash-based` | SLH-DSA |
+| `hash-based` | SLH-DSA, LMS / HSS, XMSS / XMSS^MT |
 | `unknown` | Unrecognized OIDs / groups |
 
 This is for **crypto-agility**: when cryptanalysis of one family advances, the CBOM answers "where do I depend on that?" in one query. Post-quantum schemes are not all alike. ML-DSA and ML-KEM both rest on module lattices, so a hybrid that pairs classical crypto with one lattice scheme protects against a quantum attacker only through that one assumption. The tag is **informational only**: it does not change the readiness buckets or the `risk` score.
@@ -393,7 +442,7 @@ Post-quantum readiness gates the score: no vulnerability, no risk.
 
 | Readiness | Factor |
 |---|---|
-| Vulnerable (RSA / ECDSA / DH) | 1.00 |
+| Vulnerable (RSA / ECDSA / DH, and any TLS version before 1.3) | 1.00 |
 | Unknown / unclassified | 0.85 |
 | Hybrid certificate (transitional) | 0.35 |
 | Hybrid key exchange on a TLS endpoint (e.g. X25519MLKEM768) | 0.00 |
@@ -401,7 +450,7 @@ Post-quantum readiness gates the score: no vulnerability, no risk.
 
 A quantum-safe asset always scores **0** — the gate zeroes out anything already migrated, no matter how exposed it would otherwise be.
 
-**Why hybrid key exchange scores 0 but a hybrid certificate doesn't:** to decrypt recorded traffic from a hybrid key exchange, an attacker must break *both* the classical group and ML-KEM, so it is at least as strong against harvest-now-decrypt-later as pure ML-KEM, which already scores 0. Its readiness is still reported as hybrid, with the driver "hybrid key exchange (ML-KEM protects recorded traffic)", and `remediate` lists it as already hybrid. A hybrid *certificate* keeps 0.35 because a verifier may check only its classical signature, so its post-quantum half can be bypassed. For a **certificate** (which references both a signature algorithm and a subject-key algorithm), readiness is the **worst** (most vulnerable) of the two — pessimistic, matching the existing `scan`/`tls-scan` classification.
+**Why hybrid key exchange scores 0 but a hybrid certificate doesn't:** to decrypt recorded traffic from a hybrid key exchange, an attacker must break *both* the classical group and ML-KEM, so it is at least as strong against harvest-now-decrypt-later as pure ML-KEM, which already scores 0. Its readiness is still reported as hybrid, with the driver "hybrid key exchange (ML-KEM protects recorded traffic)", and `remediate` lists it as already hybrid. A hybrid *certificate* keeps 0.35 because a verifier may check only its classical signature, so its post-quantum half can be bypassed. For a **certificate** (which references both a signature algorithm and a subject-key algorithm), readiness is the **worst** (most vulnerable) of the two — pessimistic, matching the `scan`/`tls-scan` classification. So an RSA key issued by an ML-DSA CA is vulnerable, not hybrid: only a certificate that carries its own post-quantum alternative signature or key is hybrid.
 
 #### `exposure` — the amplifier
 
@@ -475,13 +524,13 @@ For every controllable asset, the recommended target algorithm follows a fixed p
 
 | Precedence | Condition | Target |
 |---|---|---|
-| 1 | Role is `root-ca` | `ml-dsa-87` |
-| 2 | Role is `intermediate-ca` | `ml-dsa-65` |
-| 3 | Non-CA, validity span ≥ **10 years**, and usage is `signature` | `slh-dsa-256s` |
-| 4 | Everything else (leaf / TLS endpoint, or shorter-lived / key-establishment) | `hybrid` |
+| 1 | Issued under a hybrid CA (any hybrid CA above it in the CBOM) | `hybrid` |
+| 2 | Everything else, roots included | `ml-dsa-87` |
 
-Root CAs get ML-DSA-87, the highest NIST category, because they live longest (typically 20+ years) and losing one compromises everything under it. The extra ~1.3 KB per signature is cheap insurance against future cryptanalysis of module lattices. Intermediates are shorter-lived and rotated more often, so they stay on ML-DSA-65.
+ML-DSA-87 has the highest NIST category and is the only general-purpose signature in NSA's CNSA 2.0 suite; it costs ~1.3 KB more per signature than ML-DSA-65. Certificates that are already quantum-safe with another algorithm count as safe, and a note says how many are outside the CNSA suites.
 
-Each controllable asset gets the command that re-issues its role: `ca` for a root, `intermediate` for an intermediate (signed by its existing root; `ca` would mint a new root instead), and `server` for a leaf (signed by whichever CA issued it).
+Each controllable asset gets the command that re-issues its role: `ca` for a root, `intermediate` for an intermediate (signed by its root; `ca` would mint a new root instead), and for a leaf the command for its purpose, `server`, `smime` or `codesign` (`server` when the CBOM doesn't record one).
+
+Reissue CAs first, then issue the certificates beneath them from the new CA: a certificate is only as strong as the CA that signs it. Some clients can't use ML-DSA certificates yet. For those, create a hybrid root (`ca --algorithm hybrid`) and issue hybrid certificates from it.
 
 Full command reference (flags, exit codes, examples): [docs/remediate.md](docs/remediate.md).

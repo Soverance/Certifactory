@@ -14,8 +14,8 @@ public class RemediationRendererTests
     private static RemediationPlan Sample(bool custody = true)
     {
         var controllable = new RemediationItem(
-            "cert:1", "CN=MyCA", 86.5, 'F', RemediationAction.ReissuePqc, TargetAlgorithm.MlDsa65,
-            "certifactory ca \"CN=MyCA\" <password> ./out --algorithm ml-dsa-65");
+            "cert:1", "CN=MyCA", 86.5, 'F', RemediationAction.ReissuePqc, TargetAlgorithm.MlDsa87,
+            "certifactory ca \"CN=MyCA\" <password> ./out --algorithm ml-dsa-87");
         var vendor = new RemediationItem(
             "cert:2", "CN=DigiCert", 64.5, 'D', RemediationAction.MonitorVendor, TargetAlgorithm.None, null);
         return new RemediationPlan(
@@ -30,8 +30,8 @@ public class RemediationRendererTests
     {
         var t = RemediationRenderer.Table(Sample());
         Assert.Contains("1 controllable", t);
-        Assert.Contains("ml-dsa-65", t);
-        Assert.Contains("--algorithm ml-dsa-65", t);   // command hint present
+        Assert.Contains("ml-dsa-87", t);
+        Assert.Contains("--algorithm ml-dsa-87", t);   // command hint present
     }
 
     [Fact]
@@ -62,8 +62,8 @@ public class RemediationRendererTests
         var t = RemediationRenderer.Table(Sample(), ascii: true);
         Assert.All(t, c => Assert.InRange(c, '\n', '~'));
         Assert.Contains("1 controllable, 1 vendor-dependent, ", t);
-        Assert.Contains("reissue -> ml-dsa-65", t);
-        Assert.Contains("reissue → ml-dsa-65", RemediationRenderer.Table(Sample()));
+        Assert.Contains("reissue -> ml-dsa-87", t);
+        Assert.Contains("reissue → ml-dsa-87", RemediationRenderer.Table(Sample()));
     }
 
     [Fact]
@@ -81,6 +81,6 @@ public class RemediationRendererTests
     {
         var m = RemediationRenderer.Markdown(Sample());
         Assert.Contains("# Post-Quantum Remediation Plan", m);
-        Assert.Contains("ml-dsa-65", m);
+        Assert.Contains("ml-dsa-87", m);
     }
 }

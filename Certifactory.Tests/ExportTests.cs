@@ -149,7 +149,7 @@ public class ExportTests
         var bcCert = Org.BouncyCastle.Security.DotNetUtilities.FromX509Certificate(root.Cert);
         var altSpki = Org.BouncyCastle.Asn1.X509.SubjectPublicKeyInfo.GetInstance(
             bcCert.GetExtensionValue(HybridExtensions.SubjectAltPublicKeyInfoOid).GetOctets());
-        AssertKeyPairMatches(KnownAlgorithms.MlDsa65,
+        AssertKeyPairMatches(KnownAlgorithms.MlDsa87,
             Org.BouncyCastle.Security.PrivateKeyFactory.CreateKey(altDer),
             Org.BouncyCastle.Security.PublicKeyFactory.CreateKey(altSpki));
     }

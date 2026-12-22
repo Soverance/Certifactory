@@ -24,12 +24,19 @@ certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--
 
 | Option | Description |
 |--------|-------------|
-| `--targets-file <file>` | Path to a file with one `host:port` target per line. Empty lines and lines starting with `#` (comments) are ignored. If neither `targets` nor `--targets-file` is provided, no error is raised — the command emits an empty CBOM (same behavior as the sibling `scan` command with no paths). |
+| `--targets-file <file>` | Path to a file with one `host:port` target per line. Empty lines and lines starting with `#` (comments) are ignored. If neither `targets` nor `--targets-file` is provided, the command stops with an error (exit code 1) and emits no CBOM. |
 | `--output <file>` | Write the CBOM JSON to this file instead of stdout. If not provided, the CBOM is written to standard output. |
-| `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe key-exchange groups and signatures, plus an **Algorithm families** block counting certificates / endpoints per hardness assumption (an endpoint counts toward its key-exchange group's families and its served leaf's; see [scan.md — Algorithm families](scan.md#algorithm-families)). |
-| `--timeout <seconds>` | Per-target handshake timeout in seconds (default: 10). If a target does not complete the TLS handshake within this time, it is recorded as unreachable and processing moves to the next target. |
-| `--concurrency <n>` | Maximum number of concurrent handshakes (default: 8). Controls parallelism when scanning multiple targets; increase for faster scans of many endpoints, decrease to reduce load. |
+| `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe key-exchange groups and signatures, plus an **Algorithm families** block counting certificates / endpoints per hardness assumption (an endpoint counts toward its key-exchange group's families and its served leaf's; see [scan.md — Algorithm families](scan.md#algorithm-families)) and how many are in NSA's [CNSA suites](cnsa.md). |
+| `--timeout <seconds>` | Time limit in seconds (default: 10, minimum 1) for each connection attempt, covering the TCP connect and the TLS handshake together. A target gets up to four attempts (see [How PQ Key-Exchange Detection Works](#how-pq-key-exchange-detection-works)), so a server that accepts connections but never answers takes up to twice this long, and one that does support post-quantum key exchange but then stalls up to four times. A target that runs out of time is reported as a warning and the scan continues. |
+| `--concurrency <n>` | Maximum number of targets probed at the same time (default: 8, minimum 1). Controls parallelism when scanning multiple targets; increase for faster scans of many endpoints, decrease to reduce load. |
 | `--connect-to <rule>` | `HOST:PORT:CONNECT_HOST:CONNECT_PORT`, same syntax and meaning as curl's `--connect-to`; repeatable. A target matching `HOST:PORT` is dialed at `CONNECT_HOST:CONNECT_PORT`, while the handshake still names `HOST` (SNI). An empty `HOST` or `PORT` matches any target; an empty `CONNECT_HOST` or `CONNECT_PORT` keeps the target's own. IPv6 addresses go in brackets (`[::1]`). The first matching rule wins. A malformed rule stops the run; rules that match no target produce a warning. See [Scanning an origin behind a CDN](#scanning-an-origin-behind-a-cdn---connect-to). |
+
+## Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | At least one target was scanned. Targets that failed are listed as warnings on stderr. |
+| `1` | No targets were given, no target could be scanned, or an option was invalid. When targets were given but none could be scanned, the (empty) CBOM is still written. |
 
 ## Network and Authorization Posture
 
@@ -38,20 +45,29 @@ certifactory tls-scan [targets...] [--targets-file <file>] [--output <file>] [--
 - You **must be authorized** to scan those endpoints (explicit permission from the endpoint owner).
 - The tool is intended for authorized security testing and infrastructure inventory — not for scanning third-party endpoints without consent.
 
-The scan is **read-only** in that it never modifies the remote server or sends any data beyond a standard TLS ClientHello. No authentication is performed; the handshake captures public-facing information (certificates, negotiated parameters).
+The scan is **read-only** in that it never modifies the remote server or sends any application data, only TLS handshakes. No authentication is performed; the handshake captures public-facing information (certificates, negotiated parameters).
 
 ## How PQ Key-Exchange Detection Works
 
-Certifactory's `tls-scan` detects whether a server will negotiate a hybrid (quantum-safe) key-exchange group:
+`tls-scan` detects whether a server supports post-quantum key exchange, on its own or in a hybrid, using up to four connections per target:
 
-1. **Offer:** The tool constructs a TLS 1.3 ClientHello listing both classical and hybrid key-exchange groups (e.g., x25519, x25519mlkem768).
-2. **Negotiate:** The server responds with its ServerHello, selecting one group.
-3. **Classify:** The tool records which group the server chose:
-   - If it selected a **hybrid group** (e.g., `x25519mlkem768`), the connection is marked as quantum-safe for key agreement.
-   - If it selected only a **classical group** (e.g., `x25519`), the connection is marked as vulnerable.
-   - If the server rejected all offers and closed the connection, the endpoint is marked as unreachable.
+1. **Post-quantum handshake:** a TLS 1.3 ClientHello that offers *only* the hybrid groups `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`, then `MLKEM1024`, `MLKEM768` and `MLKEM512` on their own, without a key share. A server that supports one has to reply with a HelloRetryRequest naming it (RFC 8446), and that reply is the detection signal.
+2. **ML-KEM-1024 handshake:** only when step 1 found something other than `MLKEM1024`. It offers just `MLKEM1024` and `SecP384r1MLKEM1024`, the size in NSA's [CNSA 2.0](cnsa.md), and if the server prefers the second, `MLKEM1024` alone once more. If the server accepts one that step 1 didn't show, the CBOM says so in `certifactory:tls:ml-kem-1024`.
+3. **Classical handshake:** a normal TLS 1.2 / 1.3 ClientHello, which fetches the certificate chain and, when step 1 found no post-quantum group, the negotiated version, cipher suite and key-exchange group. (With pure ML-KEM, step 1 fetches the chain itself.)
+4. **Old versions:** only when no post-quantum group was found and the server refuses step 3 with an alert. It offers TLS 1.1 and 1.0, so that such a server is reported instead of listed as a failure.
 
-The handshake is **not completed** — the tool captures and discards the server's ServerHello without computing the session key or sending a Finished message. This minimizes the load on the scanned endpoint.
+Cipher suites with AES-256 and SHA-384 are offered first, those without forward secrecy last.
+
+The endpoint is then classified:
+
+- **Hybrid** or **quantum-safe** if step 1 found a hybrid group or ML-KEM on its own. The CBOM records the group the server chose.
+- **Vulnerable** if only a classical handshake succeeded.
+- **Without a certificate chain** if step 1 found a group but the classical handshake failed, for example on a server that accepts hybrid groups only. A warning says why the chain is missing.
+- **Failed** (a warning, no CBOM entry) if none got an answer.
+
+The result says what the server **supports**, not what every client gets: a client that does not offer the same hybrid group still negotiates a classical one. Browsers mostly offer `X25519MLKEM768` only, so a server reported with `SecP256r1MLKEM768` may still use classical key exchange with them.
+
+The classical handshake also offers the ML-DSA signature schemes, so a server whose certificate is ML-DSA can be scanned. The tool reads such a certificate but does not verify the server's ML-DSA handshake signature.
 
 ## Output Format
 
@@ -110,7 +126,7 @@ A redirected endpoint gets an identity of its own, so an edge scan and an origin
 - name `TLS 1.3 @ example.com:443 via 127.0.0.1:8443`
 - property `certifactory:tls:connect-to` = `127.0.0.1:8443`
 
-Both TCP connections that a probe may make (see [How PQ Key-Exchange Detection Works](#how-pq-key-exchange-detection-works)) go to the redirected address. No certificate validation is done, so a certificate that only the CDN trusts (such as a CDN-issued origin certificate) is inventoried like any other.
+All TCP connections that a probe makes (see [How PQ Key-Exchange Detection Works](#how-pq-key-exchange-detection-works)) go to the redirected address. No certificate validation is done, so a certificate that only the CDN trusts (such as a CDN-issued origin certificate) is inventoried like any other.
 
 ### Scan with custom timeout and concurrency
 
@@ -118,7 +134,7 @@ Both TCP connections that a probe may make (see [How PQ Key-Exchange Detection W
 certifactory tls-scan --targets-file targets.txt --timeout 5 --concurrency 16 --summary --output cbom.json
 ```
 
-Scans endpoints from `targets.txt` with a 5-second per-target timeout and up to 16 concurrent handshakes, writes the CBOM and a summary to stderr.
+Scans endpoints from `targets.txt` with a 5-second limit per connection attempt and up to 16 targets at a time, writes the CBOM and a summary to stderr.
 
 ## Example CBOM Output
 
@@ -226,15 +242,20 @@ TLS endpoints (1 scanned)
   [!]    0 quantum-vulnerable key exchange
   [~]    1 hybrid key exchange (transitional)
   [ok]   0 quantum-safe key exchange
+
+NSA CNSA suites (certificates / endpoints)
+  [ok] CNSA 2.0 (post-quantum)        0 / 0
+  [~]  CNSA 1.0 (interim)             0 / 0
+  [!]  in neither suite               1 / 1
 ```
 
 - **`Post-quantum readiness`** classifies every certificate discovered (from the served chains of all scanned endpoints) by the signature/public-key algorithm(s) it depends on:
   - **[!] quantum-vulnerable:** The certificate's signature or public-key algorithm is classical (e.g., RSA, ECDSA) with no post-quantum alternative present.
-  - **[~] hybrid (transitional):** The certificate has both a classical and a post-quantum algorithm reference.
-  - **[ok] quantum-safe:** The certificate depends only on post-quantum algorithms.
+  - **[~] hybrid (transitional):** The certificate has a classical signature and key plus its own post-quantum alternative.
+  - **[ok] quantum-safe:** Both the certificate's key and the signature on it are post-quantum.
 - **`TLS endpoints`** classifies each successfully-probed endpoint by the key-exchange group it negotiated:
-  - **[!] quantum-vulnerable key exchange:** The server negotiated only a classical group (e.g., x25519) or an unrecognized group.
-  - **[~] hybrid key exchange (transitional):** The server negotiated a hybrid group (e.g., x25519mlkem768).
+  - **[!] quantum-vulnerable key exchange:** The server supports no post-quantum group and negotiated a classical (e.g., x25519) or unrecognized group.
+  - **[~] hybrid key exchange (transitional):** The server selected a hybrid group (e.g., x25519mlkem768).
   - **[ok] quantum-safe key exchange:** The server negotiated a pure post-quantum group (e.g., mlkem768).
 
 ## Key-Exchange Classification Legend
@@ -253,10 +274,12 @@ The following table shows how `tls-scan` classifies TLS key-exchange groups by p
 | `ffdhe4096` | ffdhe4096 | Quantum-vulnerable | 0 | Classical Finite Field Diffie-Hellman (4096-bit). |
 | `ffdhe6144` | ffdhe6144 | Quantum-vulnerable | 0 | Classical Finite Field Diffie-Hellman (6144-bit). |
 | `ffdhe8192` | ffdhe8192 | Quantum-vulnerable | 0 | Classical Finite Field Diffie-Hellman (8192-bit). |
+| `dh-<bits>` | e.g. 4096-bit Diffie-Hellman | Quantum-vulnerable | 0 | Diffie-Hellman with the server's own parameters (TLS 1.2 and older). |
 | `x25519mlkem768` | X25519MLKEM768 | Hybrid (Transitional) | 3 | Classical X25519 + ML-KEM-768. Transitional; both present. |
 | `secp256r1mlkem768` | SecP256r1MLKEM768 | Hybrid (Transitional) | 3 | Classical P-256 + ML-KEM-768. Transitional; both present. |
 | `secp384r1mlkem1024` | SecP384r1MLKEM1024 | Hybrid (Transitional) | 5 | Classical P-384 + ML-KEM-1024. Transitional; both present. |
 | `x25519kyber768` | X25519Kyber768Draft00 | Hybrid (Transitional) | 3 | Classical X25519 + Kyber-768 (draft). Transitional; both present. |
+| `mlkem512` | ML-KEM-512 | Quantum-safe (Pure PQ) | 1 | FIPS 203 ML-KEM-512. Pure post-quantum; no classical fallback. |
 | `mlkem768` | ML-KEM-768 | Quantum-safe (Pure PQ) | 3 | FIPS 203 ML-KEM-768. Pure post-quantum; no classical fallback. |
 | `mlkem1024` | ML-KEM-1024 | Quantum-safe (Pure PQ) | 5 | FIPS 203 ML-KEM-1024. Pure post-quantum; no classical fallback. |
 
@@ -278,12 +301,12 @@ For more information on CycloneDX, see [https://cyclonedx.org/](https://cycloned
 The following features are **not yet implemented** and are planned for future releases:
 
 - **STARTTLS support:** Currently, only direct TLS connections (e.g., HTTPS on port 443) are supported. STARTTLS for protocols like SMTP, IMAP, FTP (ports 25, 143, 21) is deferred.
-- **Supported-suite enumeration:** The `--enumerate` flag (to probe which cipher suites and key-exchange groups a server supports) is not yet implemented. Current behavior scans only what the server negotiates in a single handshake.
+- **Supported-suite enumeration:** The `--enumerate` flag (to probe which cipher suites and key-exchange groups a server supports) is not yet implemented. Current behavior records one post-quantum group (the server's choice of those offered), plus whether it also accepts ML-KEM-1024, or, failing that, the one classical group it negotiates.
 
 ## Notes
 
-- **Connection attempts:** The tool attempts one TLS handshake per target. If the handshake times out or fails, the target is recorded as unreachable; subsequent targets continue processing.
-- **Handshake optimization:** The handshake is not fully completed (no Finished message sent). The tool captures the ServerHello, certificate chain, and negotiated parameters, then closes the connection.
+- **Connection attempts:** Each target gets one to four TLS handshakes (see above). A target that can't be reached or completes none of them is reported as a warning; other targets continue processing.
+- **Handshake completion:** A handshake for a hybrid group ends at the server's HelloRetryRequest. The classical one runs to completion where possible, then the connection is closed without sending application data. A server that rejects the handshake after sending its certificate (for example because it requires a client certificate) is still recorded.
 - **Certificate chain:** All certificates in the served chain (leaf + intermediates) are recorded in the CBOM. The root CA (if self-signed) may not be included if the server does not send it.
 - **Deterministic bom-refs:** Certificate `bom-ref` values are computed deterministically from the SHA-256 thumbprint, so repeat scans of the same endpoints produce identical asset identities (useful for tracking changes over time).
 - **No certificate validation:** The scan does not verify certificate chains or expiration dates; it inventories all certificates served by the endpoint, including expired or self-signed ones.

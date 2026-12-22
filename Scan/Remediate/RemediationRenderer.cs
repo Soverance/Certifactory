@@ -33,6 +33,43 @@ public static class RemediationRenderer
     private static string? NoteFor(RemediationPlan p) =>
         p.TotalAssets == 0 ? EmptyNote : p.CustodyPresent ? null : p.ObservedOverNetwork ? NetworkCustodyNote : CustodyNote;
 
+    private const string OrderNote =
+        "Reissue CAs first, then issue the certificates beneath them from the new CA: " +
+        "a certificate is only as strong as the CA that signs it.";
+
+    private const string MlDsaLeafNote =
+        "Some clients cannot use ML-DSA certificates yet. For those, create a hybrid root " +
+        "(`certifactory ca ... --algorithm hybrid`) and issue the certificates from it with " +
+        "`--algorithm hybrid`.";
+
+    private const string EmailNote =
+        "An ML-DSA or SLH-DSA S/MIME certificate can sign mail but not receive encrypted mail. " +
+        "Keep the old certificate and key to read existing mail.";
+
+    // Without the CA in the CBOM the plan can't see that it is classical (so a new certificate
+    // from it would be no safer) or hybrid (so `hybrid` is the right algorithm).
+    private static string MissingIssuerNote(IReadOnlyList<string> issuers) =>
+        "The plan can't see every CA it depends on. Not in this CBOM: " +
+        string.Join("; ", issuers.Take(3)) + (issuers.Count > 3 ? $"; and {issuers.Count - 3} more" : "") + ". " +
+        "Scan them too before reissuing: if the CA is classical, replace it first, and if it is hybrid, " +
+        "use `--algorithm hybrid`.";
+
+    private static string OutsideCnsaNote(int count) =>
+        $"{count} already-safe certificate{(count == 1 ? "" : "s")} use{(count == 1 ? "s" : "")} an algorithm that isn't " +
+        "in NSA's CNSA suites, such as ML-DSA-65 or SHA-256. That matters only if you must follow them, as US " +
+        "national security systems do; `certifactory risk` lists them.";
+
+    /// <summary>What to know before running the commands, given everything in the plan.</summary>
+    private static IEnumerable<string> ReissueNotes(RemediationPlan p)
+    {
+        if (p.Controllable.Any(i => !i.IsRoot)) yield return OrderNote;
+        var missing = p.Controllable.Select(i => i.MissingIssuer).OfType<string>().Distinct().ToList();
+        if (missing.Count > 0) yield return MissingIssuerNote(missing);
+        if (p.Controllable.Any(i => i.IsLeaf && i.Target == TargetAlgorithm.MlDsa87)) yield return MlDsaLeafNote;
+        if (p.Controllable.Any(i => i.IsEmail && i.Target != TargetAlgorithm.Hybrid)) yield return EmailNote;
+        if (p.SafeOutsideCnsaCount > 0) yield return OutsideCnsaNote(p.SafeOutsideCnsaCount);
+    }
+
     /// <param name="ascii">Use ASCII separators, for output encodings that lack the others.</param>
     public static string Table(RemediationPlan p, bool ascii = false)
     {
@@ -50,17 +87,17 @@ public static class RemediationRenderer
         if (p.Controllable.Count == 0)
         {
             sb.AppendLine("No controllable assets to reissue.");
-            return sb.ToString();
         }
 
         int n = Math.Min(p.Options.TopN, p.Controllable.Count);
-        sb.AppendLine($"Controllable {dash} fix these (worst first), top {n}:");
+        if (n > 0) sb.AppendLine($"Controllable {dash} fix these (worst first), top {n}:");
         for (int i = 0; i < n; i++)
         {
             var r = p.Controllable[i];
-            sb.AppendLine($"  {r.Score,5:0.0}  [{r.Grade}]  {r.Name}   reissue {arrow} {r.Target.ToAlgorithmId()}");
+            sb.AppendLine($"  {r.Score,5:0.0}  [{r.Grade}]  {r.Name}{RiskReportRenderer.Expired(r.ExpiredOn)}   reissue {arrow} {r.Target.ToAlgorithmId()}");
             sb.AppendLine($"            {r.CommandHint}");
         }
+        foreach (var reissueNote in ReissueNotes(p)) { sb.AppendLine(); sb.AppendLine("Note: " + reissueNote); }
         return sb.ToString();
     }
 
@@ -76,12 +113,14 @@ public static class RemediationRenderer
             custodyPresent = p.CustodyPresent,
             observedOverNetwork = p.ObservedOverNetwork,
             timestamp = p.Timestamp,
+            notes = ReissueNotes(p),
             assets = p.All.Select(r => new
             {
                 bomRef = r.BomRef,
                 name = r.Name,
                 score = r.Score,
                 grade = r.Grade.ToString(),
+                expired = r.ExpiredOn is not null,
                 action = r.Action.ToString(),
                 target = r.Target.ToAlgorithmId(),
                 commandHint = r.CommandHint
@@ -109,8 +148,9 @@ public static class RemediationRenderer
         for (int i = 0; i < n; i++)
         {
             var r = p.Controllable[i];
-            sb.AppendLine($"| {i + 1} | {r.Score:0.0} | {r.Grade} | {r.Name} | {r.Target.ToAlgorithmId()} | `{r.CommandHint}` |");
+            sb.AppendLine($"| {i + 1} | {r.Score:0.0} | {r.Grade} | {r.Name}{RiskReportRenderer.Expired(r.ExpiredOn)} | {r.Target.ToAlgorithmId()} | `{r.CommandHint}` |");
         }
+        foreach (var reissueNote in ReissueNotes(p)) { sb.AppendLine(); sb.AppendLine($"> {reissueNote}"); }
         sb.AppendLine();
         sb.AppendLine("## Monitoring");
         sb.AppendLine();

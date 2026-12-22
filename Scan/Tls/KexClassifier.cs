@@ -20,7 +20,16 @@ public record KexClassification(
 /// unknown groups degrade to NotApplicable and never throw.</summary>
 public static class KexClassifier
 {
+    /// <summary>Starts the name of a Diffie-Hellman group that has no name of its own, before its size in bits.</summary>
+    public const string DhPrefix = "dh-";
+
     private static readonly Dictionary<string, KexClassification> Table = Build();
+
+    /// <summary>The size of a group named with <see cref="DhPrefix"/>, else null.</summary>
+    public static int? DhBits(string groupName) =>
+        groupName.StartsWith(DhPrefix, StringComparison.OrdinalIgnoreCase)
+        && int.TryParse(groupName.AsSpan(DhPrefix.Length), System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var bits) ? bits : null;
 
     public static KexClassification Classify(string groupName)
     {
@@ -29,6 +38,9 @@ public static class KexClassifier
             return hit;
 
         var safe = groupName ?? "";
+        if (DhBits(safe) is { } bits)
+            return new KexClassification(safe.ToLowerInvariant(), $"{bits}-bit Diffie-Hellman", PqReadiness.Vulnerable, false, 0,
+                new[] { AlgorithmFamily.FiniteFieldDiscreteLog });
         return new KexClassification(safe, $"Unknown ({safe})", PqReadiness.NotApplicable, false, 0, new[] { AlgorithmFamily.Unknown });
     }
 
@@ -57,6 +69,7 @@ public static class KexClassifier
         Add("x25519kyber768", "X25519Kyber768Draft00", PqReadiness.QuantumSafe, true, 3, AlgorithmFamily.EllipticCurveDiscreteLog, AlgorithmFamily.ModuleLattice);
 
         // Pure PQ
+        Add("mlkem512", "ML-KEM-512", PqReadiness.QuantumSafe, false, 1, AlgorithmFamily.ModuleLattice);
         Add("mlkem768", "ML-KEM-768", PqReadiness.QuantumSafe, false, 3, AlgorithmFamily.ModuleLattice);
         Add("mlkem1024", "ML-KEM-1024", PqReadiness.QuantumSafe, false, 5, AlgorithmFamily.ModuleLattice);
 

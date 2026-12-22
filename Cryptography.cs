@@ -18,8 +18,10 @@ using Org.BouncyCastle.Bcpg.OpenPgp;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Crypto.Utilities;
 using Org.BouncyCastle.Math;
 using Org.BouncyCastle.Security;
+using Soverance.Certifactory.Commands;
 
 public class Cryptography
 {
@@ -46,14 +48,20 @@ public class Cryptography
         }
     }
 
+    /// <summary>Paths `export` always writes. A hybrid PFX adds .alt.key.pem, known only once it is open.</summary>
+    public static string[] ExportPaths(string certificatePfx, string exportPath) =>
+        new[] { ".cer", ".crt.pem", ".key.pem", ".fullchain.pem" }
+            .Select(suffix => Path.Combine(exportPath, Path.GetFileNameWithoutExtension(certificatePfx) + suffix)).ToArray();
+
     /// <summary>
     /// Exports a PFX as PEM files for Linux: the certificate (.cer and .crt.pem), the full
     /// chain (.fullchain.pem), the private key (.key.pem) and, for hybrid certificates, the
     /// post-quantum alt private key (.alt.key.pem). Works for every key type Certifactory
     /// generates. The PFX is read with BouncyCastle, not .NET's X509Certificate2, which
-    /// cannot hand back ML-DSA / SLH-DSA private keys.
+    /// cannot hand back ML-DSA / SLH-DSA private keys. Existing files are kept, and nothing
+    /// is written, unless <paramref name="force"/> is set.
     /// </summary>
-    public static void exportCertificatePem(string certificatePfx, string certificatePassword, string exportPath)
+    public static void exportCertificatePem(string certificatePfx, string certificatePassword, string exportPath, bool force = false)
     {
         var chain = BuildFullChain(certificatePfx, certificatePassword);
         var (primary, alt) = Pq.PfxExporter.ExtractHybridKeyPairs(certificatePfx, certificatePassword);
@@ -61,18 +69,27 @@ public class Cryptography
         string certificateName = Path.GetFileNameWithoutExtension(certificatePfx);
         string certificatePem = Pem("CERTIFICATE", chain[0].GetEncoded());
 
-        File.WriteAllText(Path.Combine(exportPath, certificateName + ".cer"), certificatePem, Encoding.ASCII);
-        File.WriteAllText(Path.Combine(exportPath, certificateName + ".crt.pem"), certificatePem, Encoding.ASCII);
-        File.WriteAllText(Path.Combine(exportPath, certificateName + ".key.pem"), PrivateKeyPem(primary.Private), Encoding.ASCII);
+        var files = new List<(string Path, string Pem, bool Secret)>();
+        void Add(string suffix, string pem, bool secret = false) =>
+            files.Add((Path.Combine(exportPath, certificateName + suffix), pem, secret));
+
+        Add(".cer", certificatePem);
+        Add(".crt.pem", certificatePem);
+        Add(".key.pem", PrivateKeyPem(primary.Private), secret: true);
 
         // A hybrid PFX holds a second (post-quantum) private key under its "-alt" alias.
         if (alt is not null)
-            File.WriteAllText(Path.Combine(exportPath, certificateName + ".alt.key.pem"), PrivateKeyPem(alt.Private), Encoding.ASCII);
+            Add(".alt.key.pem", PrivateKeyPem(alt.Private), secret: true);
 
         // <name>.fullchain.pem: the leaf followed by its issuing intermediate(s) — what
         // nginx / HAProxy / most Linux TLS servers expect. Roots are never included.
         string fullChainPem = string.Join("\n", chain.Select(c => Pem("CERTIFICATE", c.GetEncoded()))) + "\n";
-        File.WriteAllText(Path.Combine(exportPath, certificateName + ".fullchain.pem"), fullChainPem, Encoding.ASCII);
+        Add(".fullchain.pem", fullChainPem);
+
+        Commands.OutputFiles.EnsureWritable(force, files.Select(f => f.Path).ToArray());
+        Common.EnsureDirectoryExists(exportPath);
+        foreach (var f in files)
+            Commands.OutputFiles.Write(f.Path, Encoding.ASCII.GetBytes(f.Pem), force, f.Secret);
     }
 
     private static string Pem(string label, byte[] der) => new string(PemEncoding.Write(label, der));
@@ -98,14 +115,13 @@ public class Cryptography
     /// </summary>
     private static List<Org.BouncyCastle.X509.X509Certificate> BuildFullChain(string pfxPath, string password)
     {
-        var store = new Org.BouncyCastle.Pkcs.Pkcs12StoreBuilder().Build();
-        using (var fs = File.OpenRead(pfxPath))
-            store.Load(fs, password.ToCharArray());
+        var store = Pq.Pkcs12Password.Load(File.ReadAllBytes(pfxPath), password);
 
         var all = new List<Org.BouncyCastle.X509.X509Certificate>();
         Org.BouncyCastle.X509.X509Certificate? leaf = null;
         foreach (string alias in store.Aliases)
         {
+            if (Pq.PfxExporter.IsAltAlias(store, alias)) continue;   // a second key for the same certificate
             if (store.IsKeyEntry(alias))
             {
                 leaf ??= store.GetCertificate(alias).Certificate;
@@ -133,36 +149,92 @@ public class Cryptography
         return chain;
     }
 
-    public static void generateSshKeyPair(string keyName, string comment, string exportPath)
+    /// <summary>Paths written by `ssh`: the private key, then the public key.</summary>
+    public static string[] SshKeyPaths(string keyName, string exportPath)
     {
-        using RSA rsa = RSA.Create(4096);
+        string path = Path.Combine(exportPath, OutputFiles.SafeName(keyName));
+        return new[] { path, path + ".pub" };
+    }
 
-        // export private key as PKCS#1 PEM (universally accepted by OpenSSH)
-        string privateKeyPem = rsa.ExportRSAPrivateKeyPem();
-
-        // build the SSH public key in OpenSSH format: ssh-rsa <base64> <comment>
-        RSAParameters rsaParams = rsa.ExportParameters(false);
-        byte[] sshPublicKeyBlob = BuildSshPublicKeyBlob(rsaParams);
-        string publicKeyBase64 = Convert.ToBase64String(sshPublicKeyBlob);
-        string publicKeyString = $"ssh-rsa {publicKeyBase64} {comment}";
+    public static void generateSshKeyPair(string keyName, string comment, string exportPath, string type = "rsa", bool force = false)
+    {
+        var (privateKeyPem, publicKeyString) = type switch
+        {
+            "ed25519" => CreateEd25519SshKey(),
+            "ecdsa-p384" => CreateEcdsaP384SshKey(),
+            _ => CreateRsaSshKey()
+        };
 
         // write files
-        string privateKeyPath = Path.Combine(exportPath, keyName);
-        string publicKeyPath = Path.Combine(exportPath, keyName + ".pub");
+        var paths = SshKeyPaths(keyName, exportPath);
+        string privateKeyPath = paths[0];
+        string publicKeyPath = paths[1];
+        OutputFiles.EnsureWritable(force, paths);
 
-        System.IO.File.WriteAllText(privateKeyPath, privateKeyPem);
-        System.IO.File.WriteAllText(publicKeyPath, publicKeyString + "\n");
+        OutputFiles.Write(privateKeyPath, Encoding.ASCII.GetBytes(privateKeyPem), force);
+        OutputFiles.Write(publicKeyPath, Encoding.UTF8.GetBytes($"{publicKeyString} {comment}\n"), force, secret: false);
 
         Console.WriteLine("SSH keypair generated successfully.");
         Console.WriteLine("Private key exported to " + privateKeyPath);
         Console.WriteLine("Public key exported to " + publicKeyPath);
-        Console.WriteLine("NOTE: On Linux, set permissions on the private key with: chmod 600 " + privateKeyPath);
+        // Elsewhere the private key was already created owner-only.
+        if (OperatingSystem.IsWindows())
+            Console.WriteLine("NOTE: If you copy the private key to Linux or macOS, run there: chmod 600 " + Path.GetFileName(privateKeyPath));
     }
 
-    public static void generateGpgKeyPair(string keyName, string userName, string email, string passphrase, string exportPath)
+    private static (string PrivateKeyPem, string PublicKey) CreateRsaSshKey()
     {
-        Console.WriteLine("Generating GPG keypair...");
+        using RSA rsa = RSA.Create(4096);
 
+        // private key: PKCS#1 PEM (universally accepted by OpenSSH)
+        // public key: OpenSSH format, ssh-rsa <base64>
+        byte[] sshPublicKeyBlob = BuildSshPublicKeyBlob(rsa.ExportParameters(false));
+        return (rsa.ExportRSAPrivateKeyPem(), $"ssh-rsa {Convert.ToBase64String(sshPublicKeyBlob)}");
+    }
+
+    private static (string PrivateKeyPem, string PublicKey) CreateEd25519SshKey()
+    {
+        var generator = new Ed25519KeyPairGenerator();
+        generator.Init(new Ed25519KeyGenerationParameters(new SecureRandom()));
+        AsymmetricCipherKeyPair keyPair = generator.GenerateKeyPair();
+
+        // Ed25519 private keys only load in OpenSSH's own container, whose PEM must end in a newline.
+        byte[] privateBlob = OpenSshPrivateKeyUtilities.EncodePrivateKey(keyPair.Private);
+        byte[] publicBlob = OpenSshPublicKeyUtilities.EncodePublicKey(keyPair.Public);
+        return (Pem("OPENSSH PRIVATE KEY", privateBlob) + "\n", $"ssh-ed25519 {Convert.ToBase64String(publicBlob)}");
+    }
+
+    private static (string PrivateKeyPem, string PublicKey) CreateEcdsaP384SshKey()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        var point = key.ExportParameters(false).Q;
+
+        // RFC 5656 section 3.1: the key type, the curve name, then the uncompressed point.
+        using var blob = new MemoryStream();
+        WriteSshString(blob, "ecdsa-sha2-nistp384");
+        WriteSshString(blob, "nistp384");
+        WriteSshBytes(blob, new byte[] { 4 }.Concat(point.X!).Concat(point.Y!).ToArray());
+        return (key.ExportECPrivateKeyPem() + "\n", $"ecdsa-sha2-nistp384 {Convert.ToBase64String(blob.ToArray())}");
+    }
+
+    /// <summary>Paths written by `gpg`: the public key, then the secret key.</summary>
+    public static string[] GpgKeyPaths(string keyName, string exportPath)
+    {
+        string path = Path.Combine(exportPath, OutputFiles.SafeName(keyName));
+        return new[] { path + ".gpg.pub", path + ".gpg.sec" };
+    }
+
+    /// <summary>
+    /// A key ID is 16 hex digits. gpg rejects one whose leading zeros were dropped.
+    /// </summary>
+    public static string FormatGpgKeyId(long keyId) => keyId.ToString("X16");
+
+    /// <summary>
+    /// Creates an RSA-4096 key ring: a sign + certify master key and an encryption subkey,
+    /// self-signed and bound with SHA-384 (BouncyCastle's default is SHA-1).
+    /// </summary>
+    public static PgpKeyRingGenerator CreateGpgKeyRing(string userName, string email, string passphrase)
+    {
         // generate two RSA 4096-bit key pairs (master + encryption subkey)
         var keyGenParams = new RsaKeyGenerationParameters(
             BigInteger.ValueOf(0x10001), new SecureRandom(), 4096, 12);
@@ -191,11 +263,9 @@ public class Cryptography
         });
         masterSubpacketGen.SetPreferredHashAlgorithms(false, new int[]
         {
-            (int)HashAlgorithmTag.Sha256,
             (int)HashAlgorithmTag.Sha384,
             (int)HashAlgorithmTag.Sha512,
-            (int)HashAlgorithmTag.Sha224,
-            (int)HashAlgorithmTag.Sha1
+            (int)HashAlgorithmTag.Sha256
         });
 
         // encryption subkey subpackets
@@ -209,34 +279,43 @@ public class Cryptography
             pgpMasterKeyPair,
             identity,
             SymmetricKeyAlgorithmTag.Aes256,
+            HashAlgorithmTag.Sha384,
+            true,   // UTF-8 passphrase, as gpg expects
             passphrase.ToCharArray(),
             true,
             masterSubpacketGen.Generate(),
             null,
             new SecureRandom());
 
-        keyRingGen.AddSubKey(pgpEncKeyPair, encSubpacketGen.Generate(), null);
+        keyRingGen.AddSubKey(pgpEncKeyPair, encSubpacketGen.Generate(), null, HashAlgorithmTag.Sha384);
+        return keyRingGen;
+    }
 
-        // export public key ring
-        string publicKeyPath = Path.Combine(exportPath, keyName + ".gpg.pub");
-        using (FileStream pubStream = new FileStream(publicKeyPath, FileMode.Create))
-        using (ArmoredOutputStream armoredPub = new ArmoredOutputStream(pubStream, addVersionHeader: false))
-        {
-            keyRingGen.GeneratePublicKeyRing().Encode(armoredPub);
-        }
+    private static byte[] Armor(Action<Stream> encode)
+    {
+        var buffer = new MemoryStream();
+        using (var armored = new ArmoredOutputStream(buffer, addVersionHeader: false))
+            encode(armored);
+        return buffer.ToArray();
+    }
 
-        // export secret key ring
-        string secretKeyPath = Path.Combine(exportPath, keyName + ".gpg.sec");
-        using (FileStream secStream = new FileStream(secretKeyPath, FileMode.Create))
-        using (ArmoredOutputStream armoredSec = new ArmoredOutputStream(secStream, addVersionHeader: false))
-        {
-            keyRingGen.GenerateSecretKeyRing().Encode(armoredSec);
-        }
+    public static void generateGpgKeyPair(string keyName, string userName, string email, string passphrase, string exportPath, bool force = false, bool configureGit = true)
+    {
+        Console.WriteLine("Generating GPG keypair...");
+        PgpKeyRingGenerator keyRingGen = CreateGpgKeyRing(userName, email, passphrase);
+
+        // export the public and secret key rings
+        var paths = GpgKeyPaths(keyName, exportPath);
+        string publicKeyPath = paths[0];
+        string secretKeyPath = paths[1];
+        OutputFiles.EnsureWritable(force, paths);
+        OutputFiles.Write(publicKeyPath, Armor(s => keyRingGen.GeneratePublicKeyRing().Encode(s)), force, secret: false);
+        OutputFiles.Write(secretKeyPath, Armor(s => keyRingGen.GenerateSecretKeyRing().Encode(s)), force);
 
         // extract and display the key ID
         PgpPublicKeyRing publicKeyRing = keyRingGen.GeneratePublicKeyRing();
         PgpPublicKey masterPublicKey = publicKeyRing.GetPublicKey();
-        string keyId = masterPublicKey.KeyId.ToString("X");
+        string keyId = FormatGpgKeyId(masterPublicKey.KeyId);
 
         Console.WriteLine("GPG keypair generated successfully.");
         Console.WriteLine("Key ID: " + keyId);
@@ -267,7 +346,7 @@ public class Cryptography
                 importProcess.StartInfo.UseShellExecute = false;
                 importProcess.StartInfo.CreateNoWindow = true;
                 importProcess.Start();
-                importProcess.StandardInput.Write(passphrase);
+                importProcess.StandardInput.BaseStream.Write(Encoding.UTF8.GetBytes(passphrase));
                 importProcess.StandardInput.Close();
                 string importOutput = importProcess.StandardError.ReadToEnd();
                 importProcess.WaitForExit();
@@ -296,7 +375,15 @@ public class Cryptography
                 PresetPassphrase(gpgPath, keyId, passphrase);
 
                 // 5. Configure git for commit signing
-                ConfigureGitSigning(gpgPath, keyId);
+                if (configureGit)
+                {
+                    ConfigureGitSigning(gpgPath, keyId);
+                }
+                else
+                {
+                    Console.WriteLine("Git was not changed. To sign commits with this key, run:");
+                    PrintGitSigningCommands(gpgPath, keyId);
+                }
             }
         }
         else
@@ -468,6 +555,14 @@ public class Cryptography
                 return;
             }
 
+            // gpg creates its home folder on first use, which may not have happened yet. It
+            // insists on a private one.
+            if (OperatingSystem.IsWindows())
+                Directory.CreateDirectory(gnupgHome);
+            else
+                Directory.CreateDirectory(gnupgHome,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
             string agentConfPath = Path.Combine(gnupgHome, "gpg-agent.conf");
             string existingContent = File.Exists(agentConfPath) ? File.ReadAllText(agentConfPath) : "";
 
@@ -554,9 +649,6 @@ public class Cryptography
                 return;
             }
 
-            // convert passphrase to hex encoding as required by gpg-preset-passphrase
-            string passphraseHex = BitConverter.ToString(Encoding.UTF8.GetBytes(passphrase)).Replace("-", "");
-
             var process = new Process();
             process.StartInfo.FileName = presetPath;
             process.StartInfo.Arguments = $"--preset {keygrip}";
@@ -566,7 +658,8 @@ public class Cryptography
             process.StartInfo.UseShellExecute = false;
             process.StartInfo.CreateNoWindow = true;
             process.Start();
-            process.StandardInput.Write(passphraseHex);
+            // The tool takes the passphrase as is on stdin; it does its own hex encoding for the agent.
+            process.StandardInput.BaseStream.Write(Encoding.UTF8.GetBytes(passphrase));
             process.StandardInput.Close();
             process.WaitForExit();
 
@@ -607,10 +700,15 @@ public class Cryptography
         {
             Console.WriteLine("Warning: could not configure git: " + ex.Message);
             Console.WriteLine("You can configure git manually:");
-            Console.WriteLine($"  git config --global user.signingkey {keyId}");
-            Console.WriteLine("  git config --global commit.gpgsign true");
-            Console.WriteLine($"  git config --global gpg.program \"{gpgPath}\"");
+            PrintGitSigningCommands(gpgPath, keyId);
         }
+    }
+
+    private static void PrintGitSigningCommands(string gpgPath, string keyId)
+    {
+        Console.WriteLine($"  git config --global user.signingkey {keyId}");
+        Console.WriteLine("  git config --global commit.gpgsign true");
+        Console.WriteLine($"  git config --global gpg.program \"{gpgPath}\"");
     }
 
     private static void RunGitConfig(string key, string value)

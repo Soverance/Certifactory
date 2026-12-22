@@ -11,7 +11,7 @@ certifactory testpfx <certificatePfx> <certificatePassword>
 | Parameter | Description |
 |---|---|
 | `certificatePfx` | The absolute path to a password-protected PFX certificate bundle. |
-| `certificatePassword` | The password you wish to test against the PFX file. |
+| `certificatePassword` | The password you wish to test against the PFX file. Accepts `-` (prompt), `file:PATH` and `env:NAME`; see [Passwords](../README.md#passwords). |
 
 ## Details
 

@@ -24,7 +24,9 @@ public record AssetRisk(
     IReadOnlyList<string> Drivers,          // top 1-2 human-readable reasons
     // The asset's readiness bucket. Carried separately from Factors.ReadinessFactor
     // because a hybrid key exchange is still Hybrid while its factor is 0.
-    RiskReadiness Readiness = RiskReadiness.Unknown);
+    RiskReadiness Readiness = RiskReadiness.Unknown,
+    string? ExpiredOn = null,               // yyyy-MM-dd when already expired, else null
+    CnsaAssessment? Cnsa = null);           // standing against NSA's CNSA suites; never affects the score
 
 /// <summary>Operator-supplied knobs. Mosca overrides are null unless both
 /// QuantumYear and DataShelfLife are supplied.</summary>
@@ -43,7 +45,14 @@ public record RiskAssessment(
     IReadOnlyDictionary<char, int> BandCounts,
     RiskOptions Options,
     string Timestamp,
-    bool EnrichmentPresent);
+    bool EnrichmentPresent)
+{
+    /// <summary>Assets that fall short of <paramref name="required"/>, or can't be shown to meet it.</summary>
+    public IReadOnlyList<AssetRisk> BelowCnsa(CnsaLevel required) =>
+        Assets.Where(a => a.Cnsa is null || a.Cnsa.Level < required).ToList();
+
+    public int CnsaCount(CnsaLevel level) => Assets.Count(a => a.Cnsa?.Level == level);
+}
 
 /// <summary>Maps a 0-100 score to an A-F grade and a human label.</summary>
 public static class RiskGrade

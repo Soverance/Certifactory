@@ -18,16 +18,16 @@ certifactory scan [paths...] [--output <file>] [--pfx-password-file <file>] [--s
 
 | Argument | Description |
 |----------|-------------|
-| `paths...` | Files or directories to scan for certificates and keystores. Supported formats: `.pem`, `.crt`, `.cer`, `.der`, `.pfx`, `.p12`. Zero or more paths may be provided; if none, the scan processes only system stores (with `--system-stores`). |
+| `paths...` | Files or directories to scan for certificates and keystores. Supported formats: `.pem`, `.crt`, `.cer`, `.der`, `.p7b`, `.p7c`, `.pfx`, `.p12` (upper or lower case). Folders are walked recursively, following links to other folders. Give at least one path unless you use `--system-stores`. |
 
 ### Options
 
 | Option | Description |
 |--------|-------------|
 | `--output <file>` | Write the CBOM JSON to this file instead of stdout. If not provided, the CBOM is written to standard output. |
-| `--pfx-password-file <file>` | Path to a file containing the password for encrypted PFX/P12 keystores. The file should contain only the password; any trailing newline is stripped. Without this option, encrypted PFX/P12 files are skipped with a warning. |
+| `--pfx-password-file <file>` | Path to a file containing the password for encrypted PFX/P12 keystores. The file should contain only the password; the line ending is ignored. Spaces before or after it are tried as part of the password first, then without them. Without this option, encrypted PFX/P12 files are skipped with a warning. |
 | `--system-stores` | Also scan OS certificate stores. On Windows, scans the Personal (`My`), Trusted Root (`Root`), Intermediate/Certificate Authority (`CA`), and Trusted People (`TrustedPeople`) stores for both `CurrentUser` and `LocalMachine`. On non-Windows systems, scans the well-known PEM directories `/etc/ssl/certs` and `/etc/pki/tls/certs` when they exist. Unreadable or missing stores are skipped with a warning. |
-| `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe assets, plus per-family dependency counts (see [Algorithm families](#algorithm-families)). |
+| `--summary` | Print a post-quantum readiness summary table to stderr, showing counts of quantum-vulnerable, hybrid (transitional), and quantum-safe assets, plus per-family dependency counts (see [Algorithm families](#algorithm-families)) and how many certificates are in NSA's [CNSA suites](cnsa.md). |
 
 ## Guarantees
 
@@ -56,7 +56,7 @@ The CBOM is consumable by any CycloneDX 1.6-aware tool, including bill-of-materi
 certifactory scan ./certs
 ```
 
-Walks all `.pem`, `.crt`, `.cer`, `.der`, `.pfx`, and `.p12` files in `./certs` and prints the CBOM to stdout.
+Walks all `.pem`, `.crt`, `.cer`, `.der`, `.p7b`, `.p7c`, `.pfx`, and `.p12` files in `./certs` and prints the CBOM to stdout.
 
 ### Scan with system stores and summary
 
@@ -198,14 +198,21 @@ Post-quantum readiness
 
 Algorithm families (certificates)
   integer-factorization          1
+
+NSA CNSA suites (certificates)
+  [ok] CNSA 2.0 (post-quantum)        0
+  [~]  CNSA 1.0 (interim)             0
+  [!]  in neither suite               1
 ```
 
 This table classifies each certificate and key:
 - **[!] quantum-vulnerable:** Classical algorithms (RSA, DSA, ECDSA) with no post-quantum alternative.
-- **[~] hybrid (transitional):** Certificates using hybrid signatures or hybrid key agreement (classical primary + PQ alternative).
-- **[ok] quantum-safe:** Pure post-quantum algorithms (ML-DSA, SLH-DSA) with no classical fallback.
+- **[~] hybrid (transitional):** Certificates that carry a classical primary signature and key plus their own post-quantum alternative. A classical key issued by a post-quantum CA (or the reverse) is not hybrid: it counts as quantum-vulnerable, because the weaker of the two decides.
+- **[ok] quantum-safe:** Pure post-quantum algorithms (such as ML-DSA and SLH-DSA) with no classical fallback.
 
 The **Algorithm families** block counts how many certificates depend on each hardness assumption (see below). A hybrid certificate counts once in each of its families. Families with no dependents are omitted.
+
+The **NSA CNSA suites** block compares the algorithms with the ones NSA lists. It is separate from readiness: ML-DSA-65 is quantum-safe but in neither suite. [cnsa.md](cnsa.md) explains the ratings, which the CBOM carries as `certifactory:cnsa`.
 
 ### Algorithm families
 
@@ -217,7 +224,7 @@ Every algorithm component carries a `certifactory:algorithm:family` property nam
 | `elliptic-curve-discrete-log` | ECDSA, EC keys, X25519 / P-curve key exchange |
 | `finite-field-discrete-log` | FFDHE key exchange |
 | `module-lattice` | ML-DSA, ML-KEM |
-| `hash-based` | SLH-DSA |
+| `hash-based` | SLH-DSA, LMS / HSS, XMSS / XMSS^MT |
 | `unknown` | Unrecognized OIDs / groups |
 
 The tag is **informational**: it does not change the readiness buckets or the `risk` score. Its job is crypto-agility — when cryptanalysis of one family advances, it answers "where in my inventory do I depend on that?" in one query. For example, every certificate that depends on a module lattice:
@@ -238,6 +245,13 @@ A hybrid key-exchange group (e.g. `X25519MLKEM768`, from `tls-scan`) rests on tw
 
 Families reserved for future classifier support: `ntru-lattice` (Falcon / FN-DSA — kept separate from module lattices), `unstructured-lattice` (FrodoKEM), `code-based` (HQC, Classic McEliece).
 
+## Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | At least one certificate was found, even if some inputs were skipped with warnings; or everything was readable and held no certificates (a note says so). |
+| `1` | Nothing to scan (no paths and no `--system-stores`; no CBOM is written), or no certificate was found and at least one input was missing, unreadable or skipped (the CBOM is still written, and is empty). |
+
 ## Standards Compliance
 
 The output is a valid **CycloneDX 1.6** (ECMA-424) document. The CycloneDX specification defines a standardized XML and JSON format for describing software bill of materials (SBOM) and cryptographic bills of materials (CBOM).
@@ -246,6 +260,7 @@ For more information on CycloneDX, see [https://cyclonedx.org/](https://cycloned
 
 ## Notes
 
-- **Warnings:** Non-critical issues (e.g., duplicate certificates, skipped encrypted keystores) are printed to stderr as warnings; they do not affect the exit code.
+- **Warnings:** Non-critical issues (e.g., duplicate certificates, skipped encrypted keystores, folders without read permission) are printed to stderr as warnings and the scan continues. They affect the exit code only when no certificate was found at all.
+- **PEM files:** Every certificate and PKCS#7 block is read on its own, so a damaged block is reported without losing the others. Private keys, encrypted or not, are never parsed; their presence only marks the file's certificates as owned.
 - **No certificate validation:** The scan does not verify certificate chains or expiration dates; it inventories all certificates found.
 - **Deterministic bom-refs:** Each certificate's and key's `bom-ref` is computed deterministically from the SHA-256 thumbprint of the certificate (DER encoding), and each algorithm's `bom-ref` from its OID, so that repeat scans of unchanged inputs produce identical asset identities.
